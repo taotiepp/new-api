@@ -1,6 +1,7 @@
 package model
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -813,10 +814,19 @@ func SumUserModelRates() ([]UserModelRate, error) {
 
 const sourceIPRankLimit = 20
 
-// SourceIPCount is one client IP and how many consume requests it sent.
+// SourceIPCount is one client IP, how many consume requests it sent, and the
+// API key names recorded on those requests. Keys are ordered by their own
+// request count, then by name.
 type SourceIPCount struct {
-	IP    string `gorm:"column:ip"`
-	Count int64  `gorm:"column:request_count"`
+	IP    string   `gorm:"column:ip"`
+	Count int64    `gorm:"column:request_count"`
+	Keys  []string `gorm:"-"`
+}
+
+type sourceIPTokenCount struct {
+	IP        string `gorm:"column:ip"`
+	TokenName string `gorm:"column:token_name"`
+	Count     int64  `gorm:"column:request_count"`
 }
 
 // ListUserSourceIPCounts returns the busiest client IPs for one user's consume
@@ -840,6 +850,46 @@ func ListUserSourceIPCounts(userID int, startTimestamp int64, endTimestamp int64
 	if err != nil {
 		common.SysError("failed to query source ip rank: " + err.Error())
 		return nil, errors.New("查询来源 IP 失败")
+	}
+	if len(rows) == 0 {
+		return rows, nil
+	}
+	ips := make([]string, len(rows))
+	for i, row := range rows {
+		ips[i] = row.IP
+		rows[i].Keys = []string{}
+	}
+	tokenQuery := LOG_DB.Table("logs").
+		Select("ip, token_name, COUNT(*) AS request_count").
+		Where("user_id = ? AND type = ? AND ip IN ?", userID, LogTypeConsume, ips).
+		Where("created_at >= ? AND created_at <= ?", startTimestamp, endTimestamp)
+	if unnamedModel {
+		tokenQuery = tokenQuery.Where("model_name = ?", "")
+	} else if tokenQuery, err = applyExplicitLogTextFilter(tokenQuery, "model_name", modelName); err != nil {
+		return nil, err
+	}
+	tokens := make([]sourceIPTokenCount, 0)
+	if err = tokenQuery.Group("ip, token_name").Scan(&tokens).Error; err != nil {
+		common.SysError("failed to query source ip keys: " + err.Error())
+		return nil, errors.New("查询来源 IP 失败")
+	}
+	slices.SortFunc(tokens, func(a, b sourceIPTokenCount) int {
+		if a.IP != b.IP {
+			return cmp.Compare(a.IP, b.IP)
+		}
+		if a.Count != b.Count {
+			return cmp.Compare(b.Count, a.Count)
+		}
+		return cmp.Compare(a.TokenName, b.TokenName)
+	})
+	keysByIP := make(map[string][]string, len(rows))
+	for _, token := range tokens {
+		keysByIP[token.IP] = append(keysByIP[token.IP], token.TokenName)
+	}
+	for i := range rows {
+		if keys := keysByIP[rows[i].IP]; keys != nil {
+			rows[i].Keys = keys
+		}
 	}
 	return rows, nil
 }

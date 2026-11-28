@@ -225,9 +225,10 @@ func GetLogsSelfStat(c *gin.Context) {
 const maxSourceIPRangeSeconds int64 = 32 * 24 * 60 * 60
 
 type sourceIPView struct {
-	IP       string `json:"ip"`
-	Count    int64  `json:"count"`
-	Location string `json:"location"`
+	IP       string   `json:"ip"`
+	Count    int64    `json:"count"`
+	Location string   `json:"location"`
+	Keys     []string `json:"keys"`
 }
 
 func GetSelfSourceIPs(c *gin.Context) {
@@ -251,10 +252,15 @@ func GetSelfSourceIPs(c *gin.Context) {
 	}
 	views := make([]sourceIPView, 0, len(rows))
 	for _, row := range rows {
+		keys := row.Keys
+		if keys == nil {
+			keys = []string{}
+		}
 		views = append(views, sourceIPView{
 			IP:       row.IP,
 			Count:    row.Count,
 			Location: ipregion.Location(row.IP),
+			Keys:     keys,
 		})
 	}
 	common.ApiSuccess(c, views)

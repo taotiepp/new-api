@@ -466,21 +466,22 @@ func TestListUserSourceIPCountsRanksConsumeLogs(t *testing.T) {
 	const start int64 = 1_700_000_000
 	const end int64 = 1_700_086_400
 	logs := []Log{
-		{UserId: userID, Type: LogTypeConsume, Ip: "203.0.113.10", ModelName: "opus", CreatedAt: start + 1},
-		{UserId: userID, Type: LogTypeConsume, Ip: "203.0.113.10", ModelName: "opus", CreatedAt: start + 2},
-		{UserId: userID, Type: LogTypeConsume, Ip: "203.0.113.10", ModelName: "haiku", CreatedAt: start + 3},
-		{UserId: userID, Type: LogTypeConsume, Ip: "198.51.100.8", ModelName: "opus", CreatedAt: start + 4},
-		{UserId: userID, Type: LogTypeConsume, Ip: "198.51.100.8", ModelName: "opus", CreatedAt: start + 5},
-		{UserId: userID, Type: LogTypeConsume, Ip: "", ModelName: "opus", CreatedAt: start + 6},
-		{UserId: userID, Type: LogTypeError, Ip: "203.0.113.99", ModelName: "opus", CreatedAt: start + 7},
-		{UserId: userID, Type: LogTypeConsume, Ip: "203.0.113.10", ModelName: "opus", CreatedAt: start - 10},
-		{UserId: otherUserID, Type: LogTypeConsume, Ip: "203.0.113.10", ModelName: "opus", CreatedAt: start + 8},
+		{UserId: userID, Type: LogTypeConsume, Ip: "203.0.113.10", TokenName: "alpha", ModelName: "opus", CreatedAt: start + 1},
+		{UserId: userID, Type: LogTypeConsume, Ip: "203.0.113.10", TokenName: "alpha", ModelName: "opus", CreatedAt: start + 2},
+		{UserId: userID, Type: LogTypeConsume, Ip: "203.0.113.10", TokenName: "beta", ModelName: "haiku", CreatedAt: start + 3},
+		{UserId: userID, Type: LogTypeConsume, Ip: "198.51.100.8", TokenName: "alpha", ModelName: "opus", CreatedAt: start + 4},
+		{UserId: userID, Type: LogTypeConsume, Ip: "198.51.100.8", TokenName: "alpha", ModelName: "opus", CreatedAt: start + 5},
+		{UserId: userID, Type: LogTypeConsume, Ip: "", TokenName: "hidden", ModelName: "opus", CreatedAt: start + 6},
+		{UserId: userID, Type: LogTypeError, Ip: "203.0.113.99", TokenName: "error-key", ModelName: "opus", CreatedAt: start + 7},
+		{UserId: userID, Type: LogTypeConsume, Ip: "203.0.113.10", TokenName: "outside", ModelName: "opus", CreatedAt: start - 10},
+		{UserId: otherUserID, Type: LogTypeConsume, Ip: "203.0.113.10", TokenName: "foreign", ModelName: "opus", CreatedAt: start + 8},
 	}
 	for i := range sourceIPRankLimit {
 		logs = append(logs, Log{
 			UserId:    userID,
 			Type:      LogTypeConsume,
 			Ip:        "192.0.2." + strconv.Itoa(i+1),
+			TokenName: "filler",
 			ModelName: "opus",
 			CreatedAt: start + 20,
 		})
@@ -492,8 +493,10 @@ func TestListUserSourceIPCountsRanksConsumeLogs(t *testing.T) {
 	require.Len(t, rows, sourceIPRankLimit)
 	assert.Equal(t, "203.0.113.10", rows[0].IP)
 	assert.EqualValues(t, 3, rows[0].Count)
+	assert.Equal(t, []string{"alpha", "beta"}, rows[0].Keys)
 	assert.Equal(t, "198.51.100.8", rows[1].IP)
 	assert.EqualValues(t, 2, rows[1].Count)
+	assert.Equal(t, []string{"alpha"}, rows[1].Keys)
 	for _, row := range rows {
 		assert.NotEmpty(t, row.IP)
 		assert.NotEqual(t, "203.0.113.99", row.IP)
@@ -504,12 +507,14 @@ func TestListUserSourceIPCountsRanksConsumeLogs(t *testing.T) {
 	require.Len(t, filtered, 1)
 	assert.Equal(t, "203.0.113.10", filtered[0].IP)
 	assert.EqualValues(t, 1, filtered[0].Count)
+	assert.Equal(t, []string{"beta"}, filtered[0].Keys)
 
 	require.NoError(t, LOG_DB.Create(&Log{
-		UserId: userID, Type: LogTypeConsume, Ip: "203.0.113.50", ModelName: "", CreatedAt: start + 9,
+		UserId: userID, Type: LogTypeConsume, Ip: "203.0.113.50", TokenName: "", ModelName: "", CreatedAt: start + 9,
 	}).Error)
 	unnamed, err := ListUserSourceIPCounts(userID, start, end, "", true)
 	require.NoError(t, err)
 	require.Len(t, unnamed, 1)
 	assert.Equal(t, "203.0.113.50", unnamed[0].IP)
+	assert.Equal(t, []string{""}, unnamed[0].Keys)
 }

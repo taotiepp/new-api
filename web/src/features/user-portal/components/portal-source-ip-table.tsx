@@ -48,6 +48,14 @@ export function PortalSourceIPTable(props: PortalSourceIPTableProps) {
           cell: (row) => row.location || t('Unknown location'),
         },
         {
+          id: 'keys',
+          header: t('API key'),
+          cell: (row) => {
+            const names = (row.keys ?? []).map((key) => key || t('Unknown key'))
+            return names.length > 0 ? names.join(', ') : t('Unknown key')
+          },
+        },
+        {
           id: 'count',
           header: t('API request count'),
           cellClassName: 'text-right tabular-nums',

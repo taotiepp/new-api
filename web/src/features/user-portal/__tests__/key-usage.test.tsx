@@ -156,8 +156,13 @@ describe('portal source IP table', () => {
     renderTable(
       <PortalSourceIPTable
         rows={[
-          { ip: '203.0.113.10', count: 18, location: '中国 广东省 深圳市' },
-          { ip: '2001:db8::1', count: 2, location: '' },
+          {
+            ip: '203.0.113.10',
+            count: 18,
+            location: '中国 广东省 深圳市',
+            keys: ['alpha', 'beta'],
+          },
+          { ip: '2001:db8::1', count: 2, location: '', keys: [''] },
         ]}
         loading={false}
         error={false}
@@ -174,12 +179,18 @@ describe('portal source IP table', () => {
       )
     ).toBeInTheDocument()
 
+    expect(
+      screen.getByRole('columnheader', { name: 'API key' })
+    ).toBeInTheDocument()
+
     const first = screen.getByRole('row', { name: /203\.0\.113\.10/ })
     expect(first).toHaveTextContent('中国 广东省 深圳市')
+    expect(first).toHaveTextContent('alpha, beta')
     expect(first).toHaveTextContent('18')
 
     const unknown = screen.getByRole('row', { name: /2001:db8::1/ })
     expect(unknown).toHaveTextContent('Unknown location')
+    expect(unknown).toHaveTextContent('Unknown key')
     expect(unknown).toHaveTextContent('2')
   })
 

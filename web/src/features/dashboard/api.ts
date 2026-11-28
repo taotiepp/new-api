@@ -70,6 +70,7 @@ export type SourceIPItem = {
   ip: string
   count: number
   location: string
+  keys: string[]
 }
 
 export async function getUserSourceIPs(params: {
