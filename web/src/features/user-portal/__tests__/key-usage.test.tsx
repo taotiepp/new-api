@@ -27,6 +27,7 @@ import { useCatalogPricingCurrencyStore } from '@/stores/catalog-pricing-currenc
 import { useSystemConfigStore } from '@/stores/system-config-store'
 
 import { PortalKeyUsageTable } from '../components/portal-key-usage-table'
+import { PortalSourceIPTable } from '../components/portal-source-ip-table'
 import type { PortalKeyUsage } from '../lib/billing'
 
 const i18n = createInstance()
@@ -147,5 +148,52 @@ describe('portal key usage table', () => {
     expect(
       screen.getByRole('row', { name: new RegExp(name) })
     ).toBeInTheDocument()
+  })
+})
+
+describe('portal source IP table', () => {
+  test('shows the busiest client IPs with their locations', () => {
+    renderTable(
+      <PortalSourceIPTable
+        rows={[
+          { ip: '203.0.113.10', count: 18, location: '中国 广东省 深圳市' },
+          { ip: '2001:db8::1', count: 2, location: '' },
+        ]}
+        loading={false}
+        error={false}
+        onRetry={vi.fn()}
+      />
+    )
+
+    expect(
+      screen.getByRole('heading', { name: 'Source IPs' })
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText(
+        'Top 20 client IPs by request count. The list stays empty until request IP logging is on.'
+      )
+    ).toBeInTheDocument()
+
+    const first = screen.getByRole('row', { name: /203\.0\.113\.10/ })
+    expect(first).toHaveTextContent('中国 广东省 深圳市')
+    expect(first).toHaveTextContent('18')
+
+    const unknown = screen.getByRole('row', { name: /2001:db8::1/ })
+    expect(unknown).toHaveTextContent('Unknown location')
+    expect(unknown).toHaveTextContent('2')
+  })
+
+  test('shows an empty table when the range has no recorded source IPs', () => {
+    renderTable(
+      <PortalSourceIPTable
+        rows={[]}
+        loading={false}
+        error={false}
+        onRetry={vi.fn()}
+      />
+    )
+
+    expect(screen.getByRole('table')).toBeInTheDocument()
+    expect(screen.getByText('No data')).toBeInTheDocument()
   })
 })

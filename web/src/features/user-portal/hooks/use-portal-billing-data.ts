@@ -22,6 +22,7 @@ import {
   getUserBills,
   getUserKeyQuota,
   getUserQuotaDates,
+  getUserSourceIPs,
   listUserInvoices,
 } from '@/features/dashboard/api'
 import type { KeyQuotaItem } from '@/features/dashboard/types'
@@ -100,6 +101,48 @@ export function usePortalKeyUsage(
     isLoading: !rangeTooLong && keyQuery.isLoading,
     isError: keyQuery.isError,
     refetch: keyQuery.refetch,
+  }
+}
+
+export function usePortalSourceIPs(
+  start: Date,
+  end: Date,
+  modelName: string | null,
+  maxRangeSeconds = PORTAL_BILLING_MAX_RANGE_SECONDS,
+  userId?: number
+) {
+  const rangeTooLong = isPortalBillingRangeTooLong(start, end, maxRangeSeconds)
+  const timeRange = computeTimeRange(1, start, end)
+
+  const sourceQuery = useQuery({
+    queryKey: [
+      'user-portal',
+      'billing',
+      'source-ips',
+      timeRange,
+      modelName,
+      userId ?? 0,
+    ],
+    enabled: !rangeTooLong,
+    queryFn: async () => {
+      const result = requireServerSuccess(
+        await getUserSourceIPs({
+          start_timestamp: timeRange.start_timestamp,
+          end_timestamp: timeRange.end_timestamp,
+          model_name: modelName ? modelName : undefined,
+          unnamed_model: modelName === '' ? 1 : undefined,
+          user_id: userId,
+        })
+      )
+      return result.data ?? []
+    },
+  })
+
+  return {
+    rows: sourceQuery.data ?? [],
+    isLoading: !rangeTooLong && sourceQuery.isLoading,
+    isError: sourceQuery.isError,
+    refetch: sourceQuery.refetch,
   }
 }
 

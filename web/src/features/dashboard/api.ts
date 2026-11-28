@@ -66,6 +66,26 @@ export async function getUserKeyQuota(params: {
   return res.data
 }
 
+export type SourceIPItem = {
+  ip: string
+  count: number
+  location: string
+}
+
+export async function getUserSourceIPs(params: {
+  start_timestamp: number
+  end_timestamp: number
+  model_name?: string
+  unnamed_model?: 1
+  user_id?: number
+}) {
+  const res = await api.get<{ success: boolean; data: SourceIPItem[] }>(
+    '/api/log/self/source-ips',
+    { params }
+  )
+  return res.data
+}
+
 export async function getUserBills(params: {
   period: string
   months?: number

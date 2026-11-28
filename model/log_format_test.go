@@ -2,6 +2,7 @@ package model
 
 import (
 	"bytes"
+	"strconv"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
@@ -451,4 +452,64 @@ func TestGetUserLogsFiltersRetriedColumnWithoutReadingOther(t *testing.T) {
 	adminDetail, err := GetLogOther(0, *logs[0], false)
 	require.NoError(t, err)
 	assert.Contains(t, adminDetail, `"retried":true`)
+}
+
+func TestListUserSourceIPCountsRanksConsumeLogs(t *testing.T) {
+	require.NoError(t, LOG_DB.AutoMigrate(&Log{}))
+	const userID = 88011
+	const otherUserID = 88012
+	require.NoError(t, LOG_DB.Where("user_id IN ?", []int{userID, otherUserID}).Delete(&Log{}).Error)
+	t.Cleanup(func() {
+		LOG_DB.Where("user_id IN ?", []int{userID, otherUserID}).Delete(&Log{})
+	})
+
+	const start int64 = 1_700_000_000
+	const end int64 = 1_700_086_400
+	logs := []Log{
+		{UserId: userID, Type: LogTypeConsume, Ip: "203.0.113.10", ModelName: "opus", CreatedAt: start + 1},
+		{UserId: userID, Type: LogTypeConsume, Ip: "203.0.113.10", ModelName: "opus", CreatedAt: start + 2},
+		{UserId: userID, Type: LogTypeConsume, Ip: "203.0.113.10", ModelName: "haiku", CreatedAt: start + 3},
+		{UserId: userID, Type: LogTypeConsume, Ip: "198.51.100.8", ModelName: "opus", CreatedAt: start + 4},
+		{UserId: userID, Type: LogTypeConsume, Ip: "198.51.100.8", ModelName: "opus", CreatedAt: start + 5},
+		{UserId: userID, Type: LogTypeConsume, Ip: "", ModelName: "opus", CreatedAt: start + 6},
+		{UserId: userID, Type: LogTypeError, Ip: "203.0.113.99", ModelName: "opus", CreatedAt: start + 7},
+		{UserId: userID, Type: LogTypeConsume, Ip: "203.0.113.10", ModelName: "opus", CreatedAt: start - 10},
+		{UserId: otherUserID, Type: LogTypeConsume, Ip: "203.0.113.10", ModelName: "opus", CreatedAt: start + 8},
+	}
+	for i := range sourceIPRankLimit {
+		logs = append(logs, Log{
+			UserId:    userID,
+			Type:      LogTypeConsume,
+			Ip:        "192.0.2." + strconv.Itoa(i+1),
+			ModelName: "opus",
+			CreatedAt: start + 20,
+		})
+	}
+	require.NoError(t, LOG_DB.Create(&logs).Error)
+
+	rows, err := ListUserSourceIPCounts(userID, start, end, "", false)
+	require.NoError(t, err)
+	require.Len(t, rows, sourceIPRankLimit)
+	assert.Equal(t, "203.0.113.10", rows[0].IP)
+	assert.EqualValues(t, 3, rows[0].Count)
+	assert.Equal(t, "198.51.100.8", rows[1].IP)
+	assert.EqualValues(t, 2, rows[1].Count)
+	for _, row := range rows {
+		assert.NotEmpty(t, row.IP)
+		assert.NotEqual(t, "203.0.113.99", row.IP)
+	}
+
+	filtered, err := ListUserSourceIPCounts(userID, start, end, "haiku", false)
+	require.NoError(t, err)
+	require.Len(t, filtered, 1)
+	assert.Equal(t, "203.0.113.10", filtered[0].IP)
+	assert.EqualValues(t, 1, filtered[0].Count)
+
+	require.NoError(t, LOG_DB.Create(&Log{
+		UserId: userID, Type: LogTypeConsume, Ip: "203.0.113.50", ModelName: "", CreatedAt: start + 9,
+	}).Error)
+	unnamed, err := ListUserSourceIPCounts(userID, start, end, "", true)
+	require.NoError(t, err)
+	require.Len(t, unnamed, 1)
+	assert.Equal(t, "203.0.113.50", unnamed[0].IP)
 }

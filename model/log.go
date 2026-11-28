@@ -811,6 +811,39 @@ func SumUserModelRates() ([]UserModelRate, error) {
 	return rows, nil
 }
 
+const sourceIPRankLimit = 20
+
+// SourceIPCount is one client IP and how many consume requests it sent.
+type SourceIPCount struct {
+	IP    string `gorm:"column:ip"`
+	Count int64  `gorm:"column:request_count"`
+}
+
+// ListUserSourceIPCounts returns the busiest client IPs for one user's consume
+// logs. Empty IPs are omitted because request IP logging can be disabled.
+func ListUserSourceIPCounts(userID int, startTimestamp int64, endTimestamp int64, modelName string, unnamedModel bool) ([]SourceIPCount, error) {
+	rows := make([]SourceIPCount, 0)
+	tx := LOG_DB.Table("logs").
+		Select("ip, COUNT(*) AS request_count").
+		Where("user_id = ? AND type = ? AND ip <> ?", userID, LogTypeConsume, "").
+		Where("created_at >= ? AND created_at <= ?", startTimestamp, endTimestamp)
+	var err error
+	if unnamedModel {
+		tx = tx.Where("model_name = ?", "")
+	} else if tx, err = applyExplicitLogTextFilter(tx, "model_name", modelName); err != nil {
+		return nil, err
+	}
+	err = tx.Group("ip").
+		Order("COUNT(*) DESC, ip ASC").
+		Limit(sourceIPRankLimit).
+		Scan(&rows).Error
+	if err != nil {
+		common.SysError("failed to query source ip rank: " + err.Error())
+		return nil, errors.New("查询来源 IP 失败")
+	}
+	return rows, nil
+}
+
 func SumChannelSettlement(startTimestamp int64, endTimestamp int64, modelName string, channel int) (rows []ChannelSettlementRow, err error) {
 	tx := LOG_DB.Table("logs").Select("channel_id, COALESCE(sum(quota), 0) quota, COALESCE(sum(cost_quota), 0) cost_quota")
 	if startTimestamp != 0 {

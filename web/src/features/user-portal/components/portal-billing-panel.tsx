@@ -58,6 +58,7 @@ import { useAuthStore } from '@/stores/auth-store'
 import {
   usePortalBillingData,
   usePortalKeyUsage,
+  usePortalSourceIPs,
 } from '../hooks/use-portal-billing-data'
 import {
   usePortalSubjectUser,
@@ -79,6 +80,7 @@ import {
 } from '../lib/billing'
 import { PortalBillingChart } from './portal-billing-chart'
 import { PortalKeyUsageTable } from './portal-key-usage-table'
+import { PortalSourceIPTable } from './portal-source-ip-table'
 import { PortalSubjectUserPicker } from './portal-subject-user-picker'
 
 type PortalBillingPanelProps = {
@@ -147,6 +149,19 @@ export function PortalBillingPanel(props: PortalBillingPanelProps) {
     subjectUser.subjectUserId
   )
   const unknownModel = t('Unknown model')
+  let sourceModelName: string | null = modelName
+  if (modelName === PORTAL_BILLING_ALL_MODELS) {
+    sourceModelName = null
+  } else if (modelName === unknownModel) {
+    sourceModelName = ''
+  }
+  const sourceIPs = usePortalSourceIPs(
+    start,
+    end,
+    sourceModelName,
+    rangeLimit,
+    subjectUser.subjectUserId
+  )
   const selectedModelName =
     modelName === PORTAL_BILLING_ALL_MODELS ? null : modelName
   const quotaRows = useMemo(
@@ -526,6 +541,14 @@ export function PortalBillingPanel(props: PortalBillingPanelProps) {
             error={keys.isError}
             onRetry={() => {
               void keys.refetch()
+            }}
+          />
+          <PortalSourceIPTable
+            rows={sourceIPs.rows}
+            loading={sourceIPs.isLoading}
+            error={sourceIPs.isError}
+            onRetry={() => {
+              void sourceIPs.refetch()
             }}
           />
         </>

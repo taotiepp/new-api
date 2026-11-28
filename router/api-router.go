@@ -319,6 +319,7 @@ func SetApiRouter(router *gin.Engine) {
 		logRoute.GET("/stat", middleware.AdminAuth(), controller.GetLogsStat)
 		logRoute.GET("/settlement", middleware.AdminAuth(), controller.GetChannelSettlement)
 		logRoute.GET("/self/stat", middleware.UserAuth(), controller.GetLogsSelfStat)
+		logRoute.GET("/self/source-ips", middleware.UserAuth(), controller.GetSelfSourceIPs)
 		logRoute.GET("/self/detail", middleware.UserAuth(), controller.GetSelfLogDetail)
 		logRoute.GET("/channel_affinity_usage_cache", middleware.AdminAuth(), controller.GetChannelAffinityUsageCacheStats)
 		logRoute.GET("/search", middleware.AdminAuth(), controller.SearchAllLogs)

@@ -9,23 +9,31 @@ function stableStringify(obj) {
 
 const newKeys = {
   en: {
-    'Global prefill speed': 'Global prefill speed',
-    'Leave empty to use the global prefill speed.':
-      'Leave empty to use the global prefill speed.',
-    'Prefill speed must be a positive integer.':
-      'Prefill speed must be a positive integer.',
+    'Failed to load source IPs': 'Failed to load source IPs',
+    Location: 'Location',
+    'Source IP': 'Source IP',
+    'Source IPs': 'Source IPs',
+    'Top 20 client IPs by request count. The list stays empty until request IP logging is on.':
+      'Top 20 client IPs by request count. The list stays empty until request IP logging is on.',
+    'Unknown location': 'Unknown location',
   },
   zh: {
-    'Global prefill speed': '全局预填速度',
-    'Leave empty to use the global prefill speed.':
-      '留空则使用全局预填速度。',
-    'Prefill speed must be a positive integer.': '预填速度必须是正整数。',
+    'Failed to load source IPs': '加载来源 IP 失败',
+    Location: '归属地',
+    'Source IP': '来源 IP',
+    'Source IPs': '来源 IP',
+    'Top 20 client IPs by request count. The list stays empty until request IP logging is on.':
+      '按请求数排列的前 20 个客户端 IP。未开启请求 IP 记录时，此列表为空。',
+    'Unknown location': '未知归属地',
   },
   'zh-TW': {
-    'Global prefill speed': '全域預填速度',
-    'Leave empty to use the global prefill speed.':
-      '留空則使用全域預填速度。',
-    'Prefill speed must be a positive integer.': '預填速度必須是正整數。',
+    'Failed to load source IPs': '載入來源 IP 失敗',
+    Location: '歸屬地',
+    'Source IP': '來源 IP',
+    'Source IPs': '來源 IP',
+    'Top 20 client IPs by request count. The list stays empty until request IP logging is on.':
+      '依請求數排列的前 20 個客戶端 IP。未開啟請求 IP 記錄時，此列表為空。',
+    'Unknown location': '未知歸屬地',
   },
 }
 

@@ -5,6 +5,7 @@ import (
 	"strconv"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/common/ipregion"
 	"github.com/QuantumNous/new-api/model"
 
 	"github.com/gin-gonic/gin"
@@ -219,6 +220,44 @@ func GetLogsSelfStat(c *gin.Context) {
 		},
 	})
 	return
+}
+
+const maxSourceIPRangeSeconds int64 = 32 * 24 * 60 * 60
+
+type sourceIPView struct {
+	IP       string `json:"ip"`
+	Count    int64  `json:"count"`
+	Location string `json:"location"`
+}
+
+func GetSelfSourceIPs(c *gin.Context) {
+	subject, ok := resolveScopedUser(c)
+	if !ok {
+		return
+	}
+	startTimestamp, _ := strconv.ParseInt(c.Query("start_timestamp"), 10, 64)
+	endTimestamp, _ := strconv.ParseInt(c.Query("end_timestamp"), 10, 64)
+	if startTimestamp <= 0 || endTimestamp < startTimestamp || endTimestamp-startTimestamp > maxSourceIPRangeSeconds {
+		c.JSON(http.StatusOK, gin.H{
+			"success": false,
+			"message": "时间跨度不能超过 1 个月",
+		})
+		return
+	}
+	rows, err := model.ListUserSourceIPCounts(subject.ID, startTimestamp, endTimestamp, c.Query("model_name"), c.Query("unnamed_model") == "1")
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	views := make([]sourceIPView, 0, len(rows))
+	for _, row := range rows {
+		views = append(views, sourceIPView{
+			IP:       row.IP,
+			Count:    row.Count,
+			Location: ipregion.Location(row.IP),
+		})
+	}
+	common.ApiSuccess(c, views)
 }
 
 func GetChannelSettlement(c *gin.Context) {
