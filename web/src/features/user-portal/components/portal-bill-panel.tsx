@@ -39,6 +39,7 @@ import {
   issueUserInvoice,
   voidUserInvoice,
   type UserInvoice,
+  type UserInvoiceHistory,
 } from '@/features/dashboard/api'
 import { usePricingCurrency } from '@/lib/currency'
 import dayjs from '@/lib/dayjs'
@@ -197,6 +198,20 @@ export function PortalBillPanel(props: PortalBillPanelProps) {
     }
   }
 
+  const invoiceQueryKey = [
+    'user-portal',
+    'invoices',
+    monthValue,
+    subjectUser.subjectUserId ?? 0,
+  ] as const
+
+  const refreshInvoiceQueries = async () => {
+    await queryClient.refetchQueries({ queryKey: invoiceQueryKey })
+    await queryClient.invalidateQueries({
+      queryKey: ['user-portal', 'bills', monthValue],
+    })
+  }
+
   const voidInvoice = async () => {
     if (!voidTarget) return
     setVoiding(true)
@@ -209,14 +224,27 @@ export function PortalBillPanel(props: PortalBillPanelProps) {
       if (activeInvoice?.id === invoice.id) {
         setActiveInvoice(invoice)
       }
+      queryClient.setQueryData<UserInvoiceHistory>(
+        invoiceQueryKey,
+        (current) => {
+          if (!current) return current
+          return {
+            ...current,
+            invoices: current.invoices.map((item) =>
+              item.id === invoice.id
+                ? {
+                    ...item,
+                    status: invoice.status,
+                    voided_at: invoice.voided_at,
+                  }
+                : item
+            ),
+          }
+        }
+      )
       setVoidTarget(null)
       toast.success(t('Invoice voided'))
-      await queryClient.invalidateQueries({
-        queryKey: ['user-portal', 'invoices', monthValue],
-      })
-      await queryClient.invalidateQueries({
-        queryKey: ['user-portal', 'bills', monthValue],
-      })
+      await refreshInvoiceQueries()
     } catch (error) {
       const message = error instanceof Error ? error.message : ''
       if (message === 'only the latest invoice can be voided') {
@@ -224,7 +252,9 @@ export function PortalBillPanel(props: PortalBillPanelProps) {
         return
       }
       if (message === 'invoice already void') {
+        setVoidTarget(null)
         toast.error(t('This invoice is already void.'))
+        await refreshInvoiceQueries()
         return
       }
       if (message === 'invoice cannot be voided') {

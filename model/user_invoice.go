@@ -428,19 +428,19 @@ func VoidUserInvoice(userId int, invoiceId int, now time.Time) (*UserInvoice, er
 	var reversed int
 	err := DB.Transaction(func(tx *gorm.DB) error {
 		var account User
-		if err := lockForUpdate(tx).First(&account, userId).Error; err != nil {
+		if err := lockForUpdate(cleanInvoiceTx(tx)).First(&account, userId).Error; err != nil {
 			return err
 		}
 		var invoice UserInvoice
-		if err := lockForUpdate(tx).Where("id = ? AND user_id = ?", invoiceId, userId).First(&invoice).Error; err != nil {
+		if err := lockForUpdate(cleanInvoiceTx(tx)).Where("id = ? AND user_id = ?", invoiceId, userId).First(&invoice).Error; err != nil {
 			return err
 		}
 		if invoice.Status == InvoiceStatusVoid {
 			return ErrInvoiceAlreadyVoid
 		}
 		var newer int64
-		if err := invoiceQuery(lockForUpdate(tx)).Model(&UserInvoice{}).
-			Where("user_id = ? AND period = ? AND sequence > ? AND status <> ?", userId, invoice.Period, invoice.Sequence, InvoiceStatusVoid).
+		if err := lockForUpdate(cleanInvoiceTx(tx)).Model(&UserInvoice{}).
+			Where("user_id = ? AND period = ? AND sequence > ? AND COALESCE(status, '') <> ?", userId, invoice.Period, invoice.Sequence, InvoiceStatusVoid).
 			Count(&newer).Error; err != nil {
 			return err
 		}
@@ -448,14 +448,14 @@ func VoidUserInvoice(userId int, invoiceId int, now time.Time) (*UserInvoice, er
 			return ErrInvoiceNotLatest
 		}
 		var lines []UserInvoiceAllocationLine
-		if err := invoiceQuery(lockForUpdate(tx)).Where("invoice_id = ?", invoice.Id).Find(&lines).Error; err != nil {
+		if err := lockForUpdate(cleanInvoiceTx(tx)).Where("invoice_id = ?", invoice.Id).Find(&lines).Error; err != nil {
 			return err
 		}
 		if err := rollbackInvoiceAllocations(tx, userId, invoice, lines); err != nil {
 			return err
 		}
 		var items []UserInvoiceItem
-		if err := invoiceQuery(lockForUpdate(tx)).Where("invoice_id = ?", invoice.Id).Find(&items).Error; err != nil {
+		if err := lockForUpdate(cleanInvoiceTx(tx)).Where("invoice_id = ?", invoice.Id).Find(&items).Error; err != nil {
 			return err
 		}
 		deduction := 0
@@ -468,7 +468,7 @@ func VoidUserInvoice(userId int, invoiceId int, now time.Time) (*UserInvoice, er
 			if int64(account.TestQuota) > int64(common.MaxWalletQuota)-int64(deduction) {
 				return ErrWalletQuotaLimitExceeded
 			}
-			result := tx.Model(&User{}).Where("id = ? AND quota >= ?", userId, deduction).Updates(map[string]any{
+			result := cleanInvoiceTx(tx).Model(&User{}).Where("id = ? AND quota >= ?", userId, deduction).Updates(map[string]any{
 				"test_quota": gorm.Expr("test_quota + ?", deduction),
 				"quota":      gorm.Expr("quota - ?", deduction),
 			})
@@ -480,12 +480,13 @@ func VoidUserInvoice(userId int, invoiceId int, now time.Time) (*UserInvoice, er
 			}
 			reversed = deduction
 		}
-		if err := tx.Model(&UserMonthAdjustment{}).Where("user_id = ? AND invoice_id = ?", userId, invoice.Id).
+		if err := cleanInvoiceTx(tx).Model(&UserMonthAdjustment{}).Where("user_id = ? AND invoice_id = ?", userId, invoice.Id).
 			UpdateColumn("invoice_id", 0).Error; err != nil {
 			return err
 		}
 		voidedAt := now.Unix()
-		result := tx.Model(&UserInvoice{}).Where("id = ? AND user_id = ? AND status <> ?", invoice.Id, userId, InvoiceStatusVoid).
+		result := cleanInvoiceTx(tx).Model(&UserInvoice{}).
+			Where("id = ? AND user_id = ? AND COALESCE(status, '') <> ?", invoice.Id, userId, InvoiceStatusVoid).
 			Updates(map[string]any{
 				"status":    InvoiceStatusVoid,
 				"voided_at": voidedAt,
@@ -522,7 +523,7 @@ func rollbackInvoiceAllocations(tx *gorm.DB, userId int, invoice UserInvoice, li
 			expectedCount := line.PrevCount + line.Count
 			expectedToken := line.PrevTokenUsed + line.TokenUsed
 			if line.HadAllocation {
-				result := tx.Model(&UserInvoiceAllocation{}).
+				result := cleanInvoiceTx(tx).Model(&UserInvoiceAllocation{}).
 					Where("user_id = ? AND quota_data_id = ? AND quota = ? AND count = ? AND token_used = ?",
 						userId, line.QuotaDataId, expectedQuota, expectedCount, expectedToken).
 					Select("quota", "count", "token_used").
@@ -539,7 +540,7 @@ func rollbackInvoiceAllocations(tx *gorm.DB, userId int, invoice UserInvoice, li
 				}
 				continue
 			}
-			result := tx.Where("user_id = ? AND quota_data_id = ? AND quota = ? AND count = ? AND token_used = ?",
+			result := cleanInvoiceTx(tx).Where("user_id = ? AND quota_data_id = ? AND quota = ? AND count = ? AND token_used = ?",
 				userId, line.QuotaDataId, expectedQuota, expectedCount, expectedToken).
 				Delete(&UserInvoiceAllocation{})
 			if result.Error != nil {
@@ -555,8 +556,8 @@ func rollbackInvoiceAllocations(tx *gorm.DB, userId int, invoice UserInvoice, li
 		return nil
 	}
 	var earlier int64
-	if err := invoiceQuery(lockForUpdate(tx)).Model(&UserInvoice{}).
-		Where("user_id = ? AND period = ? AND sequence < ? AND status <> ?", userId, invoice.Period, invoice.Sequence, InvoiceStatusVoid).
+	if err := lockForUpdate(cleanInvoiceTx(tx)).Model(&UserInvoice{}).
+		Where("user_id = ? AND period = ? AND sequence < ? AND COALESCE(status, '') <> ?", userId, invoice.Period, invoice.Sequence, InvoiceStatusVoid).
 		Count(&earlier).Error; err != nil {
 		return err
 	}
@@ -568,7 +569,7 @@ func rollbackInvoiceAllocations(tx *gorm.DB, userId int, invoice UserInvoice, li
 		return fmt.Errorf("invalid period")
 	}
 	var dataIDs []int
-	if err := invoiceQuery(lockForUpdate(tx)).Model(&QuotaData{}).
+	if err := lockForUpdate(cleanInvoiceTx(tx)).Model(&QuotaData{}).
 		Where("user_id = ? AND created_at >= ? AND created_at <= ?", userId, start.Unix(), end.Unix()).
 		Pluck("id", &dataIDs).Error; err != nil {
 		return err
@@ -576,7 +577,14 @@ func rollbackInvoiceAllocations(tx *gorm.DB, userId int, invoice UserInvoice, li
 	if len(dataIDs) == 0 {
 		return nil
 	}
-	return tx.Where("user_id = ? AND quota_data_id IN ?", userId, dataIDs).Delete(&UserInvoiceAllocation{}).Error
+	return cleanInvoiceTx(tx).Where("user_id = ? AND quota_data_id IN ?", userId, dataIDs).Delete(&UserInvoiceAllocation{}).Error
+}
+
+// cleanInvoiceTx keeps the current transaction and drops the previous statement.
+// lockForUpdate leaves its clause on the session it was given, and a later
+// write would keep that WHERE and miss rows whose status is still NULL.
+func cleanInvoiceTx(tx *gorm.DB) *gorm.DB {
+	return tx.Session(&gorm.Session{NewDB: true})
 }
 
 func previewUninvoiced(db *gorm.DB, userId int, period string) (UserInvoiceSlice, []UserMonthAdjustment, int, error) {

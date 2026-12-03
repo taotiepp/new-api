@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { render, screen, waitFor } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { createInstance } from 'i18next'
 import type { ReactElement, ReactNode } from 'react'
@@ -32,6 +32,7 @@ import { PortalBillPanel } from '../components/portal-bill-panel'
 const getUserBills = vi.hoisted(() => vi.fn())
 const listUserInvoices = vi.hoisted(() => vi.fn())
 const issueUserInvoice = vi.hoisted(() => vi.fn())
+const voidUserInvoice = vi.hoisted(() => vi.fn())
 
 vi.mock('@tanstack/react-router', () => ({
   Link: (props: { to: string; children: ReactNode; className?: string }) => (
@@ -53,6 +54,7 @@ vi.mock('@/features/dashboard/api', () => ({
   getUserBills,
   listUserInvoices,
   issueUserInvoice,
+  voidUserInvoice,
   getUserQuotaDates: vi.fn(),
 }))
 
@@ -346,5 +348,98 @@ describe('portal invoice history', () => {
     ).toBeDisabled()
     expect(screen.getByRole('button', { name: 'Export bill' })).toBeDisabled()
     expect(issueUserInvoice).not.toHaveBeenCalled()
+  })
+
+  test('marks the invoice void and allows another export after the list reloads', async () => {
+    useAuthStore.getState().auth.setUser({
+      id: 7,
+      username: 'ada',
+      role: ROLE.USER,
+    })
+    getUserBills.mockResolvedValue({
+      success: true,
+      data: {
+        period: '2026-10',
+        quota: 100,
+        count: 2,
+        token_used: 40,
+        items: [],
+        trend: [],
+      },
+    })
+    let loaded = 0
+    listUserInvoices.mockImplementation(async () => {
+      loaded += 1
+      const voided = loaded > 1
+      return {
+        success: true,
+        data: {
+          invoices: [
+            {
+              id: 4,
+              number: 'INV-2026-10-0007-01',
+              period: '2026-10',
+              sequence: 1,
+              quota: 100,
+              count: 2,
+              token_used: 40,
+              status: voided ? 'void' : 'issued',
+              created_at: 1_760_000_000,
+              items: [
+                { model_name: 'gpt-a', quota: 100, count: 2, token_used: 40 },
+              ],
+            },
+          ],
+          uninvoiced: voided
+            ? {
+                quota: 100,
+                count: 2,
+                token_used: 40,
+                items: [
+                  { model_name: 'gpt-a', quota: 100, count: 2, token_used: 40 },
+                ],
+              }
+            : { quota: 0, count: 0, token_used: 0, items: [] },
+          bill_to_ready: true,
+        },
+      }
+    })
+    voidUserInvoice.mockResolvedValue({
+      success: true,
+      data: {
+        id: 4,
+        number: 'INV-2026-10-0007-01',
+        period: '2026-10',
+        sequence: 1,
+        quota: 100,
+        count: 2,
+        token_used: 40,
+        status: 'void',
+        voided_at: 1_760_200_000,
+        created_at: 1_760_000_000,
+        items: [{ model_name: 'gpt-a', quota: 100, count: 2, token_used: 40 }],
+      },
+    })
+
+    const user = userEvent.setup()
+    renderPanel(<PortalBillPanel />)
+
+    expect(await screen.findByText('Issued')).toBeInTheDocument()
+    expect(
+      screen.getByRole('button', { name: 'Export invoice' })
+    ).toBeDisabled()
+    await user.click(screen.getByRole('button', { name: 'Void invoice' }))
+    const dialog = await screen.findByRole('alertdialog')
+    await user.click(
+      within(dialog).getByRole('button', { name: 'Void invoice' })
+    )
+
+    expect(await screen.findByText('Voided')).toBeInTheDocument()
+    await waitFor(() => {
+      expect(
+        screen.getByRole('button', { name: 'Export invoice' })
+      ).toBeEnabled()
+    })
+    expect(voidUserInvoice).toHaveBeenCalledWith(4, { user_id: undefined })
   })
 })

@@ -939,6 +939,44 @@ func TestVoidLegacyInvoiceReleasesUsageWhenItIsTheOnlyInvoice(t *testing.T) {
 	require.Equal(t, 100, reissued.Data.Quota)
 }
 
+func TestVoidUserInvoiceTreatsMissingStatusAsIssued(t *testing.T) {
+	setupUserBillControllerTestDB(t)
+	seedInvoiceUser(t)
+	useInvoiceIssuer(t)
+
+	now := time.Now()
+	period := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.Local).Format("2006-01")
+	require.NoError(t, model.DB.Create(&model.QuotaData{
+		UserID:    1,
+		Username:  "alice",
+		ModelName: "gpt-a",
+		CreatedAt: now.Unix(),
+		Count:     2,
+		Quota:     100,
+		TokenUsed: 40,
+	}).Error)
+	issued := requestIssueInvoice(t, 1, common.RoleAdminUser, "period="+period)
+	require.True(t, issued.Success, issued.Message)
+	require.NoError(t, model.DB.Where("invoice_id = ?", issued.Data.Id).Delete(&model.UserInvoiceAllocationLine{}).Error)
+	require.NoError(t, model.DB.Exec("UPDATE user_invoices SET status = NULL WHERE id = ?", issued.Data.Id).Error)
+
+	voided := requestVoidInvoice(t, 1, common.RoleAdminUser, issued.Data.Id, "period="+period)
+	require.True(t, voided.Success, voided.Message)
+	require.Equal(t, model.InvoiceStatusVoid, voided.Data.Status)
+	var remaining int64
+	require.NoError(t, model.DB.Model(&model.UserInvoiceAllocation{}).Where("user_id = ?", 1).Count(&remaining).Error)
+	require.Zero(t, remaining)
+
+	history := requestInvoiceHistory(t, period)
+	require.Equal(t, model.InvoiceStatusVoid, history.Data.Invoices[0].Status)
+	require.Equal(t, 100, history.Data.Uninvoiced.Quota)
+
+	reissued := requestIssueInvoice(t, 1, common.RoleAdminUser, "period="+period)
+	require.True(t, reissued.Success, reissued.Message)
+	require.Equal(t, 2, reissued.Data.Sequence)
+	require.Equal(t, 100, reissued.Data.Quota)
+}
+
 func TestVoidLegacyInvoiceRefusesWhenAnEarlierInvoiceExists(t *testing.T) {
 	setupUserBillControllerTestDB(t)
 	seedInvoiceUser(t)

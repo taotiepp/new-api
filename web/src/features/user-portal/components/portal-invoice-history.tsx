@@ -58,7 +58,7 @@ export function PortalInvoiceHistory(props: PortalInvoiceHistoryProps) {
             <p className='text-muted-foreground text-sm tabular-nums'>
               {dayjs.unix(invoice.created_at).format('YYYY-MM-DD')}
               <span className='mx-2'>·</span>
-              {invoice.status === 'void' ? t('Voided') : t('Issued')}
+              <span>{invoice.status === 'void' ? t('Voided') : t('Issued')}</span>
             </p>
           </div>
           <div className='flex items-center gap-3'>
