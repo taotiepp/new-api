@@ -29,12 +29,23 @@ type PortalInvoiceHistoryProps = {
   invoices: UserInvoice[]
   currency: string
   formatQuota: (quota: number) => string
+  voiding: boolean
   onRetry: () => void
   onOpen: (invoice: UserInvoice) => void
+  onVoid: (invoice: UserInvoice) => void
 }
 
 export function PortalInvoiceHistory(props: PortalInvoiceHistoryProps) {
   const { t } = useTranslation()
+  let voidableId = 0
+  let voidableSequence = 0
+  for (const invoice of props.invoices) {
+    if (invoice.status === 'void') continue
+    if (voidableId === 0 || invoice.sequence > voidableSequence) {
+      voidableId = invoice.id
+      voidableSequence = invoice.sequence
+    }
+  }
   let body = (
     <ul className='mt-4 divide-y divide-[var(--portal-hairline)]'>
       {props.invoices.map((invoice) => (
@@ -46,12 +57,25 @@ export function PortalInvoiceHistory(props: PortalInvoiceHistoryProps) {
             <p className='font-medium tabular-nums'>{invoice.number}</p>
             <p className='text-muted-foreground text-sm tabular-nums'>
               {dayjs.unix(invoice.created_at).format('YYYY-MM-DD')}
+              <span className='mx-2'>·</span>
+              {invoice.status === 'void' ? t('Voided') : t('Issued')}
             </p>
           </div>
           <div className='flex items-center gap-3'>
             <p className='tabular-nums'>
               {props.formatQuota(invoice.quota)} {props.currency}
             </p>
+            {invoice.id === voidableId ? (
+              <Button
+                type='button'
+                size='sm'
+                variant='outline'
+                disabled={props.voiding}
+                onClick={() => props.onVoid(invoice)}
+              >
+                {t('Void invoice')}
+              </Button>
+            ) : null}
             <Button
               type='button'
               size='sm'

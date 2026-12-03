@@ -3,6 +3,7 @@ package controller
 import (
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -25,7 +26,7 @@ func setupUserBillControllerTestDB(t *testing.T) {
 	t.Helper()
 	setupFlowControllerTestDB(t)
 	require.NoError(t, model.DB.AutoMigrate(&model.UserBillItem{}))
-	require.NoError(t, model.DB.AutoMigrate(&model.UserInvoice{}, &model.UserInvoiceItem{}, &model.UserInvoiceAllocation{}))
+	require.NoError(t, model.DB.AutoMigrate(&model.UserInvoice{}, &model.UserInvoiceItem{}, &model.UserInvoiceAllocation{}, &model.UserInvoiceAllocationLine{}))
 	require.NoError(t, model.DB.AutoMigrate(&model.User{}, &model.UserMonthAdjustment{}))
 }
 
@@ -359,6 +360,37 @@ func requestIssueInvoice(t *testing.T, userId int, role int, query string) userI
 	return payload
 }
 
+func requestVoidInvoice(t *testing.T, userId int, role int, invoiceId int, query string) userInvoiceResponse {
+	t.Helper()
+	recorder := httptest.NewRecorder()
+	ctx, _ := gin.CreateTestContext(recorder)
+	ctx.Set("id", userId)
+	ctx.Set("role", role)
+	ctx.Set("username", "alice")
+	ctx.Params = gin.Params{{Key: "id", Value: strconv.Itoa(invoiceId)}}
+	ctx.Request = httptest.NewRequest(http.MethodPost, "/api/bills/invoices/"+strconv.Itoa(invoiceId)+"/void?"+query, nil)
+	VoidUserInvoice(ctx)
+	require.Equal(t, http.StatusOK, recorder.Code)
+	var payload userInvoiceResponse
+	require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &payload))
+	return payload
+}
+
+func requestInvoiceHistory(t *testing.T, period string) userInvoiceHistoryResponse {
+	t.Helper()
+	recorder := httptest.NewRecorder()
+	ctx, _ := gin.CreateTestContext(recorder)
+	ctx.Set("id", 1)
+	ctx.Set("role", common.RoleAdminUser)
+	ctx.Request = httptest.NewRequest(http.MethodGet, "/api/bills/invoices?period="+period, nil)
+	ListUserInvoices(ctx)
+	require.Equal(t, http.StatusOK, recorder.Code)
+	var history userInvoiceHistoryResponse
+	require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &history))
+	require.True(t, history.Success, history.Message)
+	return history
+}
+
 func seedInvoiceUser(t *testing.T) {
 	t.Helper()
 	raw, err := common.Marshal(dto.UserSetting{
@@ -663,4 +695,285 @@ func TestMonthAdjustmentCreditsBalanceAndTheNextInvoice(t *testing.T) {
 	require.Equal(t, 130, payload.Data.Quota)
 	require.Equal(t, "Adjustment: late usage", payload.Data.Items[1].ModelName)
 	require.Equal(t, 30, payload.Data.Items[1].Quota)
+}
+
+func TestVoidUserInvoiceRollsBackOnlyTheLatestInvoice(t *testing.T) {
+	setupUserBillControllerTestDB(t)
+	seedInvoiceUser(t)
+	useInvoiceIssuer(t)
+
+	denied := requestVoidInvoice(t, 1, common.RoleCommonUser, 1, "")
+	require.False(t, denied.Success)
+	require.Equal(t, "access denied", denied.Message)
+
+	now := time.Now()
+	current := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.Local)
+	period := current.Format("2006-01")
+	row := &model.QuotaData{
+		UserID:    1,
+		Username:  "alice",
+		ModelName: "gpt-a",
+		CreatedAt: current.Add(2 * time.Hour).Unix(),
+		Count:     2,
+		Quota:     100,
+		TokenUsed: 40,
+	}
+	require.NoError(t, model.DB.Create(row).Error)
+	quiet := &model.QuotaData{
+		UserID:    1,
+		Username:  "alice",
+		ModelName: "gpt-z",
+		CreatedAt: current.Add(3 * time.Hour).Unix(),
+		Count:     0,
+		Quota:     20,
+		TokenUsed: 0,
+	}
+	require.NoError(t, model.DB.Create(quiet).Error)
+
+	first := requestIssueInvoice(t, 1, common.RoleAdminUser, "period="+period)
+	require.True(t, first.Success, first.Message)
+	require.Equal(t, model.InvoiceStatusIssued, first.Data.Status)
+	require.Equal(t, 120, first.Data.Quota)
+
+	missing := requestVoidInvoice(t, 1, common.RoleAdminUser, 999999, "period="+period)
+	require.False(t, missing.Success)
+	require.Equal(t, "invoice not found", missing.Message)
+
+	require.NoError(t, model.DB.Model(&model.QuotaData{}).Where("id = ?", row.Id).
+		Updates(map[string]any{"quota": 150, "count": 3, "token_used": 55}).Error)
+	require.NoError(t, model.DB.Model(&model.QuotaData{}).Where("id = ?", quiet.Id).
+		Update("count", 4).Error)
+
+	second := requestIssueInvoice(t, 1, common.RoleAdminUser, "period="+period)
+	require.True(t, second.Success, second.Message)
+	require.Equal(t, 50, second.Data.Quota)
+	require.Equal(t, 5, second.Data.Count)
+
+	tooOld := requestVoidInvoice(t, 1, common.RoleAdminUser, first.Data.Id, "period="+period)
+	require.False(t, tooOld.Success)
+	require.Equal(t, "only the latest invoice can be voided", tooOld.Message)
+
+	voided := requestVoidInvoice(t, 1, common.RoleAdminUser, second.Data.Id, "period="+period)
+	require.True(t, voided.Success, voided.Message)
+	require.Equal(t, model.InvoiceStatusVoid, voided.Data.Status)
+	require.NotZero(t, voided.Data.VoidedAt)
+
+	var mainAllocation model.UserInvoiceAllocation
+	require.NoError(t, model.DB.Where("quota_data_id = ?", row.Id).First(&mainAllocation).Error)
+	require.Equal(t, 100, mainAllocation.Quota)
+	require.Equal(t, 2, mainAllocation.Count)
+	require.Equal(t, 40, mainAllocation.TokenUsed)
+	var quietAllocation model.UserInvoiceAllocation
+	require.NoError(t, model.DB.Where("quota_data_id = ?", quiet.Id).First(&quietAllocation).Error)
+	require.Equal(t, 20, quietAllocation.Quota)
+	require.Zero(t, quietAllocation.Count)
+
+	again := requestVoidInvoice(t, 1, common.RoleAdminUser, second.Data.Id, "period="+period)
+	require.False(t, again.Success)
+	require.Equal(t, "invoice already void", again.Message)
+
+	history := requestInvoiceHistory(t, period)
+	require.Equal(t, model.InvoiceStatusVoid, history.Data.Invoices[0].Status)
+	require.Equal(t, model.InvoiceStatusIssued, history.Data.Invoices[1].Status)
+	require.Equal(t, 50, history.Data.Uninvoiced.Quota)
+	require.Equal(t, 5, history.Data.Uninvoiced.Count)
+
+	voidedFirst := requestVoidInvoice(t, 1, common.RoleAdminUser, first.Data.Id, "period="+period)
+	require.True(t, voidedFirst.Success, voidedFirst.Message)
+	var remaining int64
+	require.NoError(t, model.DB.Model(&model.UserInvoiceAllocation{}).Where("user_id = ?", 1).Count(&remaining).Error)
+	require.Zero(t, remaining)
+
+	third := requestIssueInvoice(t, 1, common.RoleAdminUser, "period="+period)
+	require.True(t, third.Success, third.Message)
+	require.Equal(t, 3, third.Data.Sequence)
+	require.Equal(t, "INV-"+period+"-0001-03", third.Data.Number)
+	require.Equal(t, 170, third.Data.Quota)
+	require.Equal(t, 7, third.Data.Count)
+	require.Equal(t, 55, third.Data.TokenUsed)
+}
+
+func TestVoidUserInvoiceReturnsTestCreditUnlessTheBalanceWasSpent(t *testing.T) {
+	setupUserBillControllerTestDB(t)
+	seedInvoiceUser(t)
+	useInvoiceIssuer(t)
+	require.NoError(t, model.DB.Model(&model.User{}).Where("id = ?", 1).Updates(map[string]any{
+		"quota":      1000,
+		"test_quota": 150,
+	}).Error)
+
+	now := time.Now()
+	period := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.Local).Format("2006-01")
+	require.NoError(t, model.DB.Create(&model.QuotaData{
+		UserID:    1,
+		Username:  "alice",
+		ModelName: "gpt-a",
+		CreatedAt: now.Unix(),
+		Count:     2,
+		Quota:     100,
+		TokenUsed: 20,
+	}).Error)
+
+	issued := requestIssueInvoice(t, 1, common.RoleAdminUser, "period="+period)
+	require.True(t, issued.Success, issued.Message)
+	require.Equal(t, 0, issued.Data.Quota)
+	require.NoError(t, model.DB.Model(&model.User{}).Where("id = ?", 1).Update("quota", 40).Error)
+
+	blocked := requestVoidInvoice(t, 1, common.RoleAdminUser, issued.Data.Id, "period="+period)
+	require.False(t, blocked.Success)
+	require.Equal(t, "invoice void exceeds the balance", blocked.Message)
+	var user model.User
+	require.NoError(t, model.DB.First(&user, 1).Error)
+	require.Equal(t, 40, user.Quota)
+	require.Equal(t, 50, user.TestQuota)
+	var invoice model.UserInvoice
+	require.NoError(t, model.DB.First(&invoice, issued.Data.Id).Error)
+	require.Equal(t, model.InvoiceStatusIssued, invoice.Status)
+
+	require.NoError(t, model.DB.Model(&model.User{}).Where("id = ?", 1).Update("quota", 1100).Error)
+	voided := requestVoidInvoice(t, 1, common.RoleAdminUser, issued.Data.Id, "period="+period)
+	require.True(t, voided.Success, voided.Message)
+	require.NoError(t, model.DB.First(&user, 1).Error)
+	require.Equal(t, 1000, user.Quota)
+	require.Equal(t, 150, user.TestQuota)
+
+	again := requestIssueInvoice(t, 1, common.RoleAdminUser, "period="+period)
+	require.True(t, again.Success, again.Message)
+	require.Equal(t, 2, again.Data.Sequence)
+	require.Equal(t, 0, again.Data.Quota)
+	require.NoError(t, model.DB.First(&user, 1).Error)
+	require.Equal(t, 1100, user.Quota)
+	require.Equal(t, 50, user.TestQuota)
+}
+
+func TestVoidUserInvoiceReopensTheAdjustmentWithoutChangingItsBalance(t *testing.T) {
+	setupUserBillControllerTestDB(t)
+	seedInvoiceUser(t)
+	useInvoiceIssuer(t)
+	require.NoError(t, model.DB.Model(&model.User{}).Where("id = ?", 1).Update("quota", 500).Error)
+
+	now := time.Now()
+	period := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.Local).Format("2006-01")
+	require.NoError(t, model.DB.Create(&model.QuotaData{
+		UserID:    1,
+		Username:  "alice",
+		ModelName: "gpt-a",
+		CreatedAt: now.Unix(),
+		Count:     1,
+		Quota:     100,
+		TokenUsed: 4,
+	}).Error)
+
+	recorder := httptest.NewRecorder()
+	ctx, _ := gin.CreateTestContext(recorder)
+	ctx.Set("id", 1)
+	ctx.Set("role", common.RoleAdminUser)
+	ctx.Request = httptest.NewRequest(http.MethodPost, "/api/bills/adjustments", strings.NewReader(
+		`{"user_id":1,"period":"`+period+`","bucket":"regular","quota":-30,"note":"late usage"}`,
+	))
+	ctx.Request.Header.Set("Content-Type", "application/json")
+	CreateUserMonthAdjustment(ctx)
+	require.Equal(t, http.StatusOK, recorder.Code)
+
+	issued := requestIssueInvoice(t, 1, common.RoleAdminUser, "period="+period)
+	require.True(t, issued.Success, issued.Message)
+	require.Equal(t, 130, issued.Data.Quota)
+
+	var adjustment model.UserMonthAdjustment
+	require.NoError(t, model.DB.Where("user_id = ?", 1).First(&adjustment).Error)
+	require.Equal(t, issued.Data.Id, adjustment.InvoiceId)
+
+	voided := requestVoidInvoice(t, 1, common.RoleAdminUser, issued.Data.Id, "period="+period)
+	require.True(t, voided.Success, voided.Message)
+	require.NoError(t, model.DB.First(&adjustment, adjustment.Id).Error)
+	require.Zero(t, adjustment.InvoiceId)
+	var user model.User
+	require.NoError(t, model.DB.First(&user, 1).Error)
+	require.Equal(t, 470, user.Quota)
+	history := requestInvoiceHistory(t, period)
+	require.Equal(t, 130, history.Data.Uninvoiced.Quota)
+
+	reissued := requestIssueInvoice(t, 1, common.RoleAdminUser, "period="+period)
+	require.True(t, reissued.Success, reissued.Message)
+	require.Equal(t, 2, reissued.Data.Sequence)
+	require.Equal(t, 130, reissued.Data.Quota)
+	require.NoError(t, model.DB.First(&adjustment, adjustment.Id).Error)
+	require.Equal(t, reissued.Data.Id, adjustment.InvoiceId)
+	require.NoError(t, model.DB.First(&user, 1).Error)
+	require.Equal(t, 470, user.Quota)
+}
+
+func TestVoidLegacyInvoiceReleasesUsageWhenItIsTheOnlyInvoice(t *testing.T) {
+	setupUserBillControllerTestDB(t)
+	seedInvoiceUser(t)
+	useInvoiceIssuer(t)
+
+	now := time.Now()
+	period := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.Local).Format("2006-01")
+	require.NoError(t, model.DB.Create(&model.QuotaData{
+		UserID:    1,
+		Username:  "alice",
+		ModelName: "gpt-a",
+		CreatedAt: now.Unix(),
+		Count:     2,
+		Quota:     100,
+		TokenUsed: 40,
+	}).Error)
+	issued := requestIssueInvoice(t, 1, common.RoleAdminUser, "period="+period)
+	require.True(t, issued.Success, issued.Message)
+	require.NoError(t, model.DB.Where("invoice_id = ?", issued.Data.Id).Delete(&model.UserInvoiceAllocationLine{}).Error)
+	require.NoError(t, model.DB.Model(&model.UserInvoice{}).Where("id = ?", issued.Data.Id).UpdateColumn("status", "").Error)
+
+	voided := requestVoidInvoice(t, 1, common.RoleAdminUser, issued.Data.Id, "period="+period)
+	require.True(t, voided.Success, voided.Message)
+	require.Equal(t, model.InvoiceStatusVoid, voided.Data.Status)
+	var remaining int64
+	require.NoError(t, model.DB.Model(&model.UserInvoiceAllocation{}).Where("user_id = ?", 1).Count(&remaining).Error)
+	require.Zero(t, remaining)
+	history := requestInvoiceHistory(t, period)
+	require.Equal(t, 100, history.Data.Uninvoiced.Quota)
+
+	reissued := requestIssueInvoice(t, 1, common.RoleAdminUser, "period="+period)
+	require.True(t, reissued.Success, reissued.Message)
+	require.Equal(t, 2, reissued.Data.Sequence)
+	require.Equal(t, 100, reissued.Data.Quota)
+}
+
+func TestVoidLegacyInvoiceRefusesWhenAnEarlierInvoiceExists(t *testing.T) {
+	setupUserBillControllerTestDB(t)
+	seedInvoiceUser(t)
+	useInvoiceIssuer(t)
+
+	now := time.Now()
+	current := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.Local)
+	period := current.Format("2006-01")
+	row := &model.QuotaData{
+		UserID:    1,
+		Username:  "alice",
+		ModelName: "gpt-a",
+		CreatedAt: current.Add(2 * time.Hour).Unix(),
+		Count:     2,
+		Quota:     100,
+		TokenUsed: 40,
+	}
+	require.NoError(t, model.DB.Create(row).Error)
+	first := requestIssueInvoice(t, 1, common.RoleAdminUser, "period="+period)
+	require.True(t, first.Success, first.Message)
+	require.NoError(t, model.DB.Model(&model.QuotaData{}).Where("id = ?", row.Id).Update("quota", 150).Error)
+	second := requestIssueInvoice(t, 1, common.RoleAdminUser, "period="+period)
+	require.True(t, second.Success, second.Message)
+	require.NoError(t, model.DB.Where("invoice_id > ?", 0).Delete(&model.UserInvoiceAllocationLine{}).Error)
+	require.NoError(t, model.DB.Model(&model.UserInvoice{}).Where("user_id = ?", 1).UpdateColumn("status", "").Error)
+
+	refused := requestVoidInvoice(t, 1, common.RoleAdminUser, second.Data.Id, "period="+period)
+	require.False(t, refused.Success)
+	require.Equal(t, "invoice cannot be voided", refused.Message)
+	var allocation model.UserInvoiceAllocation
+	require.NoError(t, model.DB.Where("quota_data_id = ?", row.Id).First(&allocation).Error)
+	require.Equal(t, 150, allocation.Quota)
+	var invoices []model.UserInvoice
+	require.NoError(t, model.DB.Where("user_id = ?", 1).Find(&invoices).Error)
+	require.Len(t, invoices, 2)
+	require.Empty(t, invoices[0].Status)
+	require.Empty(t, invoices[1].Status)
 }

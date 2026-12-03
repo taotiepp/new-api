@@ -29,11 +29,12 @@ import {
 } from '@/features/profile/lib/invoice-party'
 import type { InvoiceParty } from '@/features/profile/types'
 import { useStatus } from '@/hooks/use-status'
-import dayjs from '@/lib/dayjs'
 import { usePricingCurrency } from '@/lib/currency'
+import dayjs from '@/lib/dayjs'
 import { formatNumber } from '@/lib/format'
 
 import { buildPortalBillStatementCsv } from '../lib/billing'
+import { printPortalSheet } from '../lib/print-sheet'
 
 type PortalBillInvoiceDialogProps = {
   open: boolean
@@ -41,19 +42,6 @@ type PortalBillInvoiceDialogProps = {
   invoice: UserInvoice | null
   issuer?: InvoiceParty
   billTo?: InvoiceParty
-}
-
-function invoiceLineLabel(
-  name: string,
-  translate: (key: string) => string
-): string {
-  if (name === 'Test credit') return translate('Test credit')
-  const prefix = 'Adjustment: '
-  if (name.startsWith(prefix)) {
-    return `${translate('Adjustment')}: ${name.slice(prefix.length)}`
-  }
-  if (name === 'Adjustment') return translate('Adjustment')
-  return name || translate('Unknown model')
 }
 
 const INVOICE_CSV_LABELS = {
@@ -67,71 +55,6 @@ const INVOICE_CSV_LABELS = {
   requests: 'Requests',
   quota: 'Quota',
   total: 'Total',
-}
-
-function printInvoiceSheet(sheet: HTMLElement) {
-  const iframe = document.createElement('iframe')
-  iframe.setAttribute('aria-hidden', 'true')
-  iframe.style.position = 'fixed'
-  iframe.style.right = '0'
-  iframe.style.bottom = '0'
-  iframe.style.width = '0'
-  iframe.style.height = '0'
-  iframe.style.border = '0'
-  document.body.appendChild(iframe)
-  const doc = iframe.contentDocument
-  if (!doc) {
-    iframe.remove()
-    return
-  }
-
-  const headMarkup = [
-    ...document.querySelectorAll('style, link[rel="stylesheet"]'),
-  ]
-    .map((node) => node.outerHTML)
-    .join('\n')
-  doc.open()
-  doc.write(
-    `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Invoice</title>${headMarkup}<style>
-      html, body { margin: 0; background: #fff; color: #171717; color-scheme: light; }
-      body { padding: 16mm; }
-      @page { margin: 12mm; }
-    </style></head><body></body></html>`
-  )
-  doc.close()
-
-  const clone = sheet.cloneNode(true) as HTMLElement
-  clone.style.maxWidth = 'none'
-  clone.style.margin = '0'
-  clone.style.padding = '0'
-  clone.style.background = '#fff'
-  clone.style.color = '#171717'
-  doc.body.appendChild(clone)
-
-  let printed = false
-  const runPrint = () => {
-    if (printed) return
-    printed = true
-    iframe.contentWindow?.focus()
-    iframe.contentWindow?.print()
-    window.setTimeout(() => iframe.remove(), 800)
-  }
-
-  const links = [...doc.querySelectorAll('link[rel="stylesheet"]')]
-  if (links.length === 0) {
-    window.setTimeout(runPrint, 50)
-    return
-  }
-  let remaining = links.length
-  const markDone = () => {
-    remaining -= 1
-    if (remaining <= 0) runPrint()
-  }
-  for (const link of links) {
-    link.addEventListener('load', markDone)
-    link.addEventListener('error', markDone)
-  }
-  window.setTimeout(runPrint, 1200)
 }
 
 export function PortalBillInvoiceDialog(props: PortalBillInvoiceDialogProps) {
@@ -167,13 +90,26 @@ export function PortalBillInvoiceDialog(props: PortalBillInvoiceDialogProps) {
     }),
     { quota: 0, count: 0, tokens: 0 }
   )
+  const cloudQuota = items.length > 0 ? totals.quota : (invoice?.quota ?? 0)
+  const cloudCount = items.length > 0 ? totals.count : (invoice?.count ?? 0)
+  const cloudTokens =
+    items.length > 0 ? totals.tokens : (invoice?.token_used ?? 0)
+  const displayItems = [
+    {
+      model_name: 'Cloud Service',
+      quota: cloudQuota,
+      count: cloudCount,
+      token_used: cloudTokens,
+    },
+  ]
 
+  const documentStatus = invoice?.status === 'void' ? 'Voided' : 'Issued'
   const handleDownloadCsv = () => {
     const csv = buildPortalBillStatementCsv({
       period: invoice?.period ?? '',
-      status: 'Issued',
+      status: documentStatus,
       currency: catalogCurrency,
-      items,
+      items: displayItems,
       labels: INVOICE_CSV_LABELS,
     })
     const blob = new Blob([`\uFEFF${csv}`], { type: 'text/csv;charset=utf-8' })
@@ -187,7 +123,7 @@ export function PortalBillInvoiceDialog(props: PortalBillInvoiceDialogProps) {
 
   const handlePrint = () => {
     const sheet = sheetRef.current
-    if (sheet) printInvoiceSheet(sheet)
+    if (sheet) printPortalSheet(sheet, 'Invoice')
   }
 
   return (
@@ -246,7 +182,15 @@ export function PortalBillInvoiceDialog(props: PortalBillInvoiceDialogProps) {
             </div>
             <div>
               <dt className='text-neutral-500'>Status</dt>
-              <dd>Issued</dd>
+              <dd
+                className={
+                  invoice?.status === 'void'
+                    ? 'font-semibold text-red-700'
+                    : undefined
+                }
+              >
+                {documentStatus}
+              </dd>
             </div>
           </dl>
         </header>
@@ -274,12 +218,12 @@ export function PortalBillInvoiceDialog(props: PortalBillInvoiceDialogProps) {
             </tr>
           </thead>
           <tbody>
-            {items.map((item, index) => (
+            {displayItems.map((item) => (
               <tr
-                key={`${item.model_name}-${index}`}
+                key={`${item.model_name}-${item.quota}-${item.count}-${item.token_used}`}
                 className='border-b border-neutral-200'
               >
-                <td className='py-2'>{invoiceLineLabel(item.model_name, t)}</td>
+                <td className='py-2'>{item.model_name}</td>
                 <td className='py-2 text-right tabular-nums'>
                   {formatNumber(item.token_used, 'en-US')}
                 </td>
@@ -296,13 +240,13 @@ export function PortalBillInvoiceDialog(props: PortalBillInvoiceDialogProps) {
             <tr>
               <th className='py-3 text-left font-semibold'>Total</th>
               <td className='py-3 text-right font-semibold tabular-nums'>
-                {formatNumber(totals.tokens, 'en-US')}
+                {formatNumber(cloudTokens, 'en-US')}
               </td>
               <td className='py-3 text-right font-semibold tabular-nums'>
-                {formatNumber(totals.count, 'en-US')}
+                {formatNumber(cloudCount, 'en-US')}
               </td>
               <td className='py-3 text-right font-semibold tabular-nums'>
-                {formatQuota(totals.quota)} {catalogCurrency}
+                {formatQuota(cloudQuota)} {catalogCurrency}
               </td>
             </tr>
           </tfoot>

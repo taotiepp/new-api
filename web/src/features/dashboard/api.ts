@@ -134,6 +134,8 @@ export type UserInvoice = {
   quota: number
   count: number
   token_used: number
+  status?: string
+  voided_at?: number
   created_at: number
   items: UserInvoiceItem[]
   issuer?: InvoiceParty
@@ -200,6 +202,18 @@ export async function issueUserInvoice(params: {
     message?: string
     data: UserInvoice
   }>('/api/bills/invoices', undefined, { params })
+  return res.data
+}
+
+export async function voidUserInvoice(
+  invoiceId: number,
+  params: { user_id?: number }
+) {
+  const res = await api.post<{
+    success: boolean
+    message?: string
+    data: UserInvoice
+  }>(`/api/bills/invoices/${invoiceId}/void`, undefined, { params })
   return res.data
 }
 

@@ -359,6 +359,7 @@ func SetApiRouter(router *gin.Engine) {
 			billsRoute.GET("/self", controller.GetUserBills)
 			billsRoute.GET("/invoices", controller.ListUserInvoices)
 			billsRoute.POST("/invoices", controller.IssueUserInvoice)
+			billsRoute.POST("/invoices/:id/void", controller.VoidUserInvoice)
 			billsRoute.POST("/adjustments", controller.CreateUserMonthAdjustment)
 		}
 

@@ -16,13 +16,26 @@ import (
 	"gorm.io/gorm/clause"
 )
 
-const invoiceTestCreditName = "Test credit"
+const (
+	invoiceTestCreditName = "Test credit"
+	InvoiceStatusIssued   = "issued"
+	InvoiceStatusVoid     = "void"
+)
 
-// ErrNothingToInvoice means every quota row in the period is already covered.
-var ErrNothingToInvoice = errors.New("nothing new to invoice")
+var (
+	// ErrNothingToInvoice means every quota row in the period is already covered.
+	ErrNothingToInvoice = errors.New("nothing new to invoice")
+	// ErrInvoiceAlreadyVoid means this invoice was voided earlier.
+	ErrInvoiceAlreadyVoid = errors.New("invoice already void")
+	// ErrInvoiceNotLatest means a later issued invoice still covers this period.
+	ErrInvoiceNotLatest = errors.New("only the latest invoice can be voided")
+	// ErrInvoiceVoidUnsupported means the reservation cannot be restored safely.
+	ErrInvoiceVoidUnsupported = errors.New("invoice cannot be voided")
+)
 
 // UserInvoice is one issued statement. Later invoices for the same month
-// cover only quota that was not on an earlier invoice.
+// cover only quota that was not on an earlier invoice. Voiding the latest
+// issued invoice releases the quota, adjustments, and test credit it reserved.
 type UserInvoice struct {
 	Id             int               `json:"id"`
 	UserId         int               `json:"user_id" gorm:"uniqueIndex:uk_user_invoice_seq,priority:1"`
@@ -32,6 +45,8 @@ type UserInvoice struct {
 	Quota          int               `json:"quota"`
 	Count          int               `json:"count"`
 	TokenUsed      int               `json:"token_used"`
+	Status         string            `json:"status" gorm:"size:16"`
+	VoidedAt       int64             `json:"voided_at"`
 	CreatedAt      int64             `json:"created_at"`
 	IssuerSnapshot string            `json:"-" gorm:"column:issuer;type:text"`
 	BillToSnapshot string            `json:"-" gorm:"column:bill_to;type:text"`
@@ -58,6 +73,21 @@ type UserInvoiceAllocation struct {
 	Quota       int
 	Count       int
 	TokenUsed   int
+}
+
+// UserInvoiceAllocationLine is the reservation one invoice took on a quota row.
+// Void restores Prev* when HadAllocation is set, and deletes the row otherwise.
+type UserInvoiceAllocationLine struct {
+	Id            int `gorm:"primaryKey"`
+	InvoiceId     int `gorm:"uniqueIndex:uk_invoice_alloc_line,priority:1"`
+	QuotaDataId   int `gorm:"uniqueIndex:uk_invoice_alloc_line,priority:2"`
+	Quota         int
+	Count         int
+	TokenUsed     int
+	PrevQuota     int
+	PrevCount     int
+	PrevTokenUsed int
+	HadAllocation bool
 }
 
 type UserInvoiceHistory struct {
@@ -302,6 +332,7 @@ func IssueUserInvoice(userId int, period string, now time.Time, issuer dto.Invoi
 			Quota:          summary.Quota,
 			Count:          summary.Count,
 			TokenUsed:      summary.TokenUsed,
+			Status:         InvoiceStatusIssued,
 			CreatedAt:      now.Unix(),
 			IssuerSnapshot: string(issuerRaw),
 			BillToSnapshot: string(billToRaw),
@@ -317,6 +348,7 @@ func IssueUserInvoice(userId int, period string, now time.Time, issuer dto.Invoi
 		if err := tx.Create(&summary.Items).Error; err != nil {
 			return err
 		}
+		lines := make([]UserInvoiceAllocationLine, 0, len(deltas))
 		for _, delta := range deltas {
 			var current UserInvoiceAllocation
 			err := invoiceQuery(tx).Where("user_id = ? AND quota_data_id = ?", userId, delta.row.Id).
@@ -325,6 +357,17 @@ func IssueUserInvoice(userId int, period string, now time.Time, issuer dto.Invoi
 			if err != nil {
 				return err
 			}
+			lines = append(lines, UserInvoiceAllocationLine{
+				InvoiceId:     invoice.Id,
+				QuotaDataId:   delta.row.Id,
+				Quota:         delta.quota,
+				Count:         delta.count,
+				TokenUsed:     delta.tokenUsed,
+				PrevQuota:     current.Quota,
+				PrevCount:     current.Count,
+				PrevTokenUsed: current.TokenUsed,
+				HadAllocation: current.Id > 0,
+			})
 			if current.Id > 0 {
 				if err := tx.Model(&UserInvoiceAllocation{}).Where("id = ?", current.Id).
 					Updates(map[string]any{
@@ -343,6 +386,11 @@ func IssueUserInvoice(userId int, period string, now time.Time, issuer dto.Invoi
 				Count:       delta.row.Count,
 				TokenUsed:   delta.row.TokenUsed,
 			}).Error; err != nil {
+				return err
+			}
+		}
+		if len(lines) > 0 {
+			if err := tx.Create(&lines).Error; err != nil {
 				return err
 			}
 		}
@@ -368,6 +416,167 @@ func IssueUserInvoice(userId int, period string, now time.Time, issuer dto.Invoi
 		}
 	}
 	return issued, nil
+}
+
+// VoidUserInvoice marks the latest issued invoice void and releases what it reserved.
+// An older invoice stays issued until every later one in the same month is void.
+func VoidUserInvoice(userId int, invoiceId int, now time.Time) (*UserInvoice, error) {
+	if userId <= 0 || invoiceId <= 0 {
+		return nil, gorm.ErrRecordNotFound
+	}
+	var voided *UserInvoice
+	var reversed int
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		var account User
+		if err := lockForUpdate(tx).First(&account, userId).Error; err != nil {
+			return err
+		}
+		var invoice UserInvoice
+		if err := lockForUpdate(tx).Where("id = ? AND user_id = ?", invoiceId, userId).First(&invoice).Error; err != nil {
+			return err
+		}
+		if invoice.Status == InvoiceStatusVoid {
+			return ErrInvoiceAlreadyVoid
+		}
+		var newer int64
+		if err := invoiceQuery(lockForUpdate(tx)).Model(&UserInvoice{}).
+			Where("user_id = ? AND period = ? AND sequence > ? AND status <> ?", userId, invoice.Period, invoice.Sequence, InvoiceStatusVoid).
+			Count(&newer).Error; err != nil {
+			return err
+		}
+		if newer > 0 {
+			return ErrInvoiceNotLatest
+		}
+		var lines []UserInvoiceAllocationLine
+		if err := invoiceQuery(lockForUpdate(tx)).Where("invoice_id = ?", invoice.Id).Find(&lines).Error; err != nil {
+			return err
+		}
+		if err := rollbackInvoiceAllocations(tx, userId, invoice, lines); err != nil {
+			return err
+		}
+		var items []UserInvoiceItem
+		if err := invoiceQuery(lockForUpdate(tx)).Where("invoice_id = ?", invoice.Id).Find(&items).Error; err != nil {
+			return err
+		}
+		deduction := 0
+		for _, item := range items {
+			if item.ModelName == invoiceTestCreditName && item.Quota < 0 {
+				deduction += -item.Quota
+			}
+		}
+		if deduction > 0 {
+			if int64(account.TestQuota) > int64(common.MaxWalletQuota)-int64(deduction) {
+				return ErrWalletQuotaLimitExceeded
+			}
+			result := tx.Model(&User{}).Where("id = ? AND quota >= ?", userId, deduction).Updates(map[string]any{
+				"test_quota": gorm.Expr("test_quota + ?", deduction),
+				"quota":      gorm.Expr("quota - ?", deduction),
+			})
+			if result.Error != nil {
+				return result.Error
+			}
+			if result.RowsAffected != 1 {
+				return ErrMonthAdjustmentBalance
+			}
+			reversed = deduction
+		}
+		if err := tx.Model(&UserMonthAdjustment{}).Where("user_id = ? AND invoice_id = ?", userId, invoice.Id).
+			UpdateColumn("invoice_id", 0).Error; err != nil {
+			return err
+		}
+		voidedAt := now.Unix()
+		result := tx.Model(&UserInvoice{}).Where("id = ? AND user_id = ? AND status <> ?", invoice.Id, userId, InvoiceStatusVoid).
+			Updates(map[string]any{
+				"status":    InvoiceStatusVoid,
+				"voided_at": voidedAt,
+			})
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected != 1 {
+			return ErrInvoiceAlreadyVoid
+		}
+		invoice.Status = InvoiceStatusVoid
+		invoice.VoidedAt = voidedAt
+		invoice.Items = items
+		invoice.Issuer = decodeInvoiceParty(invoice.IssuerSnapshot)
+		invoice.BillTo = decodeInvoiceParty(invoice.BillToSnapshot)
+		voided = &invoice
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	if reversed > 0 {
+		if err := cacheIncrUserQuota(userId, -int64(reversed)); err != nil {
+			common.SysError("failed to reverse invoiced test credit in user quota cache: " + err.Error())
+		}
+	}
+	return voided, nil
+}
+
+func rollbackInvoiceAllocations(tx *gorm.DB, userId int, invoice UserInvoice, lines []UserInvoiceAllocationLine) error {
+	if len(lines) > 0 {
+		for _, line := range lines {
+			expectedQuota := line.PrevQuota + line.Quota
+			expectedCount := line.PrevCount + line.Count
+			expectedToken := line.PrevTokenUsed + line.TokenUsed
+			if line.HadAllocation {
+				result := tx.Model(&UserInvoiceAllocation{}).
+					Where("user_id = ? AND quota_data_id = ? AND quota = ? AND count = ? AND token_used = ?",
+						userId, line.QuotaDataId, expectedQuota, expectedCount, expectedToken).
+					Select("quota", "count", "token_used").
+					Updates(map[string]any{
+						"quota":      line.PrevQuota,
+						"count":      line.PrevCount,
+						"token_used": line.PrevTokenUsed,
+					})
+				if result.Error != nil {
+					return result.Error
+				}
+				if result.RowsAffected != 1 {
+					return ErrInvoiceVoidUnsupported
+				}
+				continue
+			}
+			result := tx.Where("user_id = ? AND quota_data_id = ? AND quota = ? AND count = ? AND token_used = ?",
+				userId, line.QuotaDataId, expectedQuota, expectedCount, expectedToken).
+				Delete(&UserInvoiceAllocation{})
+			if result.Error != nil {
+				return result.Error
+			}
+			if result.RowsAffected != 1 {
+				return ErrInvoiceVoidUnsupported
+			}
+		}
+		return nil
+	}
+	if invoice.Status == InvoiceStatusIssued {
+		return nil
+	}
+	var earlier int64
+	if err := invoiceQuery(lockForUpdate(tx)).Model(&UserInvoice{}).
+		Where("user_id = ? AND period = ? AND sequence < ? AND status <> ?", userId, invoice.Period, invoice.Sequence, InvoiceStatusVoid).
+		Count(&earlier).Error; err != nil {
+		return err
+	}
+	if earlier > 0 {
+		return ErrInvoiceVoidUnsupported
+	}
+	start, end, ok := ParseBillPeriod(invoice.Period)
+	if !ok {
+		return fmt.Errorf("invalid period")
+	}
+	var dataIDs []int
+	if err := invoiceQuery(lockForUpdate(tx)).Model(&QuotaData{}).
+		Where("user_id = ? AND created_at >= ? AND created_at <= ?", userId, start.Unix(), end.Unix()).
+		Pluck("id", &dataIDs).Error; err != nil {
+		return err
+	}
+	if len(dataIDs) == 0 {
+		return nil
+	}
+	return tx.Where("user_id = ? AND quota_data_id IN ?", userId, dataIDs).Delete(&UserInvoiceAllocation{}).Error
 }
 
 func previewUninvoiced(db *gorm.DB, userId int, period string) (UserInvoiceSlice, []UserMonthAdjustment, int, error) {

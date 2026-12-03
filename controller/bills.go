@@ -131,6 +131,40 @@ func IssueUserInvoice(c *gin.Context) {
 	common.ApiSuccess(c, invoice)
 }
 
+func VoidUserInvoice(c *gin.Context) {
+	if !requireBillAdmin(c) {
+		return
+	}
+	subject, ok := resolveScopedUser(c)
+	if !ok {
+		return
+	}
+	invoiceId, err := strconv.Atoi(c.Param("id"))
+	if err != nil || invoiceId <= 0 {
+		common.ApiErrorMsg(c, "invalid invoice id")
+		return
+	}
+	invoice, err := model.VoidUserInvoice(subject.ID, invoiceId, time.Now())
+	switch {
+	case errors.Is(err, gorm.ErrRecordNotFound):
+		common.ApiErrorMsg(c, "invoice not found")
+	case errors.Is(err, model.ErrInvoiceAlreadyVoid):
+		common.ApiErrorMsg(c, "invoice already void")
+	case errors.Is(err, model.ErrInvoiceNotLatest):
+		common.ApiErrorMsg(c, "only the latest invoice can be voided")
+	case errors.Is(err, model.ErrInvoiceVoidUnsupported):
+		common.ApiErrorMsg(c, "invoice cannot be voided")
+	case errors.Is(err, model.ErrMonthAdjustmentBalance):
+		common.ApiErrorMsg(c, "invoice void exceeds the balance")
+	case errors.Is(err, model.ErrWalletQuotaLimitExceeded):
+		common.ApiErrorMsg(c, "wallet quota limit exceeded")
+	case err != nil:
+		common.ApiError(c, err)
+	default:
+		common.ApiSuccess(c, invoice)
+	}
+}
+
 type monthAdjustmentRequest struct {
 	UserID int    `json:"user_id"`
 	Period string `json:"period"`

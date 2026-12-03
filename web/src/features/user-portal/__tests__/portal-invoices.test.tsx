@@ -134,9 +134,7 @@ describe('portal invoice history', () => {
           quota: 50,
           count: 1,
           token_used: 15,
-          items: [
-            { model_name: 'gpt-a', quota: 50, count: 1, token_used: 15 },
-          ],
+          items: [{ model_name: 'gpt-a', quota: 50, count: 1, token_used: 15 }],
         },
       },
     })
@@ -151,9 +149,7 @@ describe('portal invoice history', () => {
         count: 1,
         token_used: 15,
         created_at: 1_760_100_000,
-        items: [
-          { model_name: 'gpt-a', quota: 50, count: 1, token_used: 15 },
-        ],
+        items: [{ model_name: 'gpt-a', quota: 50, count: 1, token_used: 15 }],
         issuer: {
           name: 'Cursor',
           line1: '801 West End Avenue',
@@ -193,9 +189,71 @@ describe('portal invoice history', () => {
     expect(screen.getByText('INV-2026-10-0007-01')).toBeInTheDocument()
     await waitFor(() => {
       expect(issueUserInvoice).toHaveBeenCalledWith(
-        expect.objectContaining({ period: expect.stringMatching(/^\d{4}-\d{2}$/) })
+        expect.objectContaining({
+          period: expect.stringMatching(/^\d{4}-\d{2}$/),
+        })
       )
     })
+  })
+
+  test('shows the invoice as Cloud Service and the models on the bill', async () => {
+    useAuthStore.getState().auth.setUser({
+      id: 7,
+      username: 'ada',
+      role: ROLE.USER,
+    })
+    getUserBills.mockResolvedValue({
+      success: true,
+      data: {
+        period: '2026-10',
+        quota: 100,
+        count: 3,
+        token_used: 40,
+        items: [],
+        trend: [],
+      },
+    })
+    listUserInvoices.mockResolvedValue({
+      success: true,
+      data: {
+        invoices: [
+          {
+            id: 1,
+            number: 'INV-2026-10-0007-01',
+            period: '2026-10',
+            sequence: 1,
+            quota: 100,
+            count: 3,
+            token_used: 40,
+            created_at: 1_760_000_000,
+            items: [
+              { model_name: 'gpt-a', quota: 80, count: 2, token_used: 30 },
+              { model_name: 'claude-b', quota: 20, count: 1, token_used: 10 },
+            ],
+          },
+        ],
+        uninvoiced: { quota: 0, count: 0, token_used: 0, items: [] },
+      },
+    })
+
+    const user = userEvent.setup()
+    renderPanel(<PortalBillPanel />)
+
+    await user.click(
+      await screen.findByRole('button', { name: 'View invoice' })
+    )
+    expect(await screen.findByText('Cloud Service')).toBeInTheDocument()
+    expect(screen.queryByText('gpt-a')).not.toBeInTheDocument()
+    expect(screen.queryByText('claude-b')).not.toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Close' }))
+    await user.click(screen.getByRole('button', { name: 'Export bill' }))
+    expect(
+      await screen.findByRole('heading', { name: 'Usage statement' })
+    ).toBeInTheDocument()
+    expect(screen.getByText('gpt-a')).toBeInTheDocument()
+    expect(screen.getByText('claude-b')).toBeInTheDocument()
+    expect(issueUserInvoice).not.toHaveBeenCalled()
   })
 
   test('disables another export when nothing remains', async () => {
@@ -238,7 +296,9 @@ describe('portal invoice history', () => {
     renderPanel(<PortalBillPanel />)
 
     expect(await screen.findByText('INV-2026-10-0007-01')).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Export invoice' })).toBeDisabled()
+    expect(
+      screen.getByRole('button', { name: 'Export invoice' })
+    ).toBeDisabled()
     expect(issueUserInvoice).not.toHaveBeenCalled()
   })
 
@@ -281,7 +341,10 @@ describe('portal invoice history', () => {
     expect(
       screen.queryByRole('heading', { name: 'Billing details' })
     ).not.toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Export invoice' })).toBeDisabled()
+    expect(
+      screen.getByRole('button', { name: 'Export invoice' })
+    ).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Export bill' })).toBeDisabled()
     expect(issueUserInvoice).not.toHaveBeenCalled()
   })
 })

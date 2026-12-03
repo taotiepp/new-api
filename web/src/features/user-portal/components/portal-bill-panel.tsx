@@ -18,11 +18,12 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useQueryClient } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
-import { Download } from 'lucide-react'
+import { Download, FileText } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
+import { ConfirmDialog } from '@/components/confirm-dialog'
 import { ErrorState } from '@/components/error-state'
 import { Button } from '@/components/ui/button'
 import {
@@ -34,14 +35,18 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { Skeleton } from '@/components/ui/skeleton'
-import { issueUserInvoice, type UserInvoice } from '@/features/dashboard/api'
-import { useAuthStore } from '@/stores/auth-store'
+import {
+  issueUserInvoice,
+  voidUserInvoice,
+  type UserInvoice,
+} from '@/features/dashboard/api'
 import { usePricingCurrency } from '@/lib/currency'
 import dayjs from '@/lib/dayjs'
 import { formatNumber } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
 import { requireServerSuccess } from '@/lib/server-error-message'
 import { dateToUnixTimestamp } from '@/lib/time'
+import { useAuthStore } from '@/stores/auth-store'
 
 import {
   usePortalBills,
@@ -59,9 +64,10 @@ import {
 } from '../lib/billing'
 import { PortalBillAdmin } from './portal-bill-admin'
 import { PortalBillInvoiceDialog } from './portal-bill-invoice-dialog'
-import { PortalInvoiceHistory } from './portal-invoice-history'
 import { PortalBillModelChart } from './portal-bill-model-chart'
+import { PortalBillStatementDialog } from './portal-bill-statement-dialog'
 import { PortalBillingChart } from './portal-billing-chart'
+import { PortalInvoiceHistory } from './portal-invoice-history'
 import { PortalSubjectUserPicker } from './portal-subject-user-picker'
 
 type PortalBillPanelProps = {
@@ -81,8 +87,11 @@ export function PortalBillPanel(props: PortalBillPanelProps) {
       : (months[0]?.value ?? '')
   )
   const [invoiceOpen, setInvoiceOpen] = useState(false)
+  const [statementOpen, setStatementOpen] = useState(false)
   const [activeInvoice, setActiveInvoice] = useState<UserInvoice | null>(null)
   const [issuing, setIssuing] = useState(false)
+  const [voidTarget, setVoidTarget] = useState<UserInvoice | null>(null)
+  const [voiding, setVoiding] = useState(false)
   const subjectUser = usePortalSubjectUser(props.initialSubject)
   const selectedMonth =
     months.find((month) => month.value === monthValue) ?? months[0]
@@ -132,6 +141,9 @@ export function PortalBillPanel(props: PortalBillPanelProps) {
   const needsBillingDetails =
     invoices.isSuccess && invoices.data.bill_to_ready === false
   const history = invoices.data?.invoices ?? []
+  const statementInvoices = history.filter(
+    (invoice) => invoice.status !== 'void'
+  )
   let exportableBalance = (
     <>
       {formatQuota(uninvoiced?.quota ?? 0)}
@@ -176,14 +188,62 @@ export function PortalBillPanel(props: PortalBillPanelProps) {
         error instanceof Error &&
         error.message === 'invoice profile required'
       ) {
-        toast.error(
-          t('Set your billing details before exporting an invoice.')
-        )
+        toast.error(t('Set your billing details before exporting an invoice.'))
         return
       }
       handleServerError(error)
     } finally {
       setIssuing(false)
+    }
+  }
+
+  const voidInvoice = async () => {
+    if (!voidTarget) return
+    setVoiding(true)
+    try {
+      const invoice = requireServerSuccess(
+        await voidUserInvoice(voidTarget.id, {
+          user_id: subjectUser.subjectUserId,
+        })
+      ).data
+      if (activeInvoice?.id === invoice.id) {
+        setActiveInvoice(invoice)
+      }
+      setVoidTarget(null)
+      toast.success(t('Invoice voided'))
+      await queryClient.invalidateQueries({
+        queryKey: ['user-portal', 'invoices', monthValue],
+      })
+      await queryClient.invalidateQueries({
+        queryKey: ['user-portal', 'bills', monthValue],
+      })
+    } catch (error) {
+      const message = error instanceof Error ? error.message : ''
+      if (message === 'only the latest invoice can be voided') {
+        toast.error(t('Only the latest invoice can be voided.'))
+        return
+      }
+      if (message === 'invoice already void') {
+        toast.error(t('This invoice is already void.'))
+        return
+      }
+      if (message === 'invoice cannot be voided') {
+        toast.error(t('This invoice cannot be voided.'))
+        return
+      }
+      if (message === 'invoice void exceeds the balance') {
+        toast.error(
+          t('Voiding this invoice would reduce the balance below zero.')
+        )
+        return
+      }
+      if (message === 'invoice not found') {
+        toast.error(t('Invoice not found.'))
+        return
+      }
+      handleServerError(error)
+    } finally {
+      setVoiding(false)
     }
   }
 
@@ -258,6 +318,20 @@ export function PortalBillPanel(props: PortalBillPanelProps) {
           >
             <Download className='size-3.5' />
             {t('Export invoice')}
+          </Button>
+          <Button
+            type='button'
+            size='sm'
+            variant='outline'
+            onClick={() => setStatementOpen(true)}
+            disabled={
+              invoices.isLoading ||
+              invoices.isError ||
+              statementInvoices.length === 0
+            }
+          >
+            <FileText className='size-3.5' />
+            {t('Export bill')}
           </Button>
           <Link
             to='/app/usage'
@@ -351,12 +425,30 @@ export function PortalBillPanel(props: PortalBillPanelProps) {
         invoices={history}
         currency={catalogCurrency}
         formatQuota={formatQuota}
+        voiding={voiding}
         onRetry={() => {
           void invoices.refetch()
         }}
         onOpen={(invoice) => {
           setActiveInvoice(invoice)
           setInvoiceOpen(true)
+        }}
+        onVoid={setVoidTarget}
+      />
+      <ConfirmDialog
+        open={voidTarget !== null}
+        onOpenChange={(open) => {
+          if (!open && !voiding) setVoidTarget(null)
+        }}
+        title={t('Void {{number}}?', { number: voidTarget?.number ?? '' })}
+        desc={t(
+          'Its usage can be issued again, and any test credit it applied is returned.'
+        )}
+        confirmText={t('Void invoice')}
+        destructive
+        isLoading={voiding}
+        handleConfirm={() => {
+          void voidInvoice()
         }}
       />
       {bills.isError ? (
@@ -368,6 +460,14 @@ export function PortalBillPanel(props: PortalBillPanelProps) {
         open={invoiceOpen}
         onOpenChange={setInvoiceOpen}
         invoice={activeInvoice}
+        issuer={invoices.data?.issuer}
+        billTo={invoices.data?.bill_to}
+      />
+      <PortalBillStatementDialog
+        open={statementOpen}
+        onOpenChange={setStatementOpen}
+        period={monthValue}
+        invoices={history}
         issuer={invoices.data?.issuer}
         billTo={invoices.data?.bill_to}
       />

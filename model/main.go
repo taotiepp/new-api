@@ -354,6 +354,7 @@ func migrateDB() error {
 		&UserInvoice{},
 		&UserInvoiceItem{},
 		&UserInvoiceAllocation{},
+		&UserInvoiceAllocationLine{},
 		&UserMonthAdjustment{},
 		&Task{},
 		&TaskPlugin{},

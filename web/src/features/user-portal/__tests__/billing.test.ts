@@ -24,6 +24,7 @@ import {
   PORTAL_BILLING_CHART_COLORS,
   buildPortalBillingCsv,
   buildPortalBillStatementCsv,
+  summarizeIssuedInvoiceItems,
   buildPortalCostTrend,
   buildPortalInvoiceDate,
   buildPortalInvoiceNumber,
@@ -46,7 +47,7 @@ import {
 describe('portal billing aggregations', () => {
   test('returns no keys when the selected range has no usage rows', () => {
     expect(
-      summarizePortalBillingByKey([], 'unknown', (id) => `deleted-${id}`),
+      summarizePortalBillingByKey([], 'unknown', (id) => `deleted-${id}`)
     ).toEqual([])
   })
 
@@ -84,8 +85,8 @@ describe('portal billing aggregations', () => {
           },
         ],
         'unknown',
-        (id) => `deleted-${id}`,
-      ),
+        (id) => `deleted-${id}`
+      )
     ).toEqual([
       { tokenId: 1, name: 'production', quota: 50, count: 3, tokens: 10 },
       { tokenId: 3, name: 'alpha', quota: 10, count: 1, tokens: 1 },
@@ -101,8 +102,8 @@ describe('portal billing aggregations', () => {
           { token_id: 0, token_name: '', quota: 1, count: 1, token_used: 1 },
         ],
         'unknown',
-        (id) => `deleted-${id}`,
-      ),
+        (id) => `deleted-${id}`
+      )
     ).toEqual([
       { tokenId: 4, name: 'deleted-4', quota: 2, count: 1, tokens: 1 },
       { tokenId: 0, name: 'unknown', quota: 1, count: 1, tokens: 1 },
@@ -130,7 +131,7 @@ describe('portal billing aggregations', () => {
     ]
     const filtered = filterRowsByModelName(rows, 'gpt', 'Unknown')
     expect(
-      summarizePortalBillingByKey(filtered, 'unknown', (id) => `deleted-${id}`),
+      summarizePortalBillingByKey(filtered, 'unknown', (id) => `deleted-${id}`)
     ).toEqual([
       { tokenId: 1, name: 'production', quota: 40, count: 2, tokens: 8 },
     ])
@@ -146,27 +147,27 @@ describe('portal billing aggregations', () => {
       sumPortalBillingStats([
         { quota: 100, count: 2, token_used: 10 },
         { quota: 50, count: 3, token_used: 5 },
-      ]),
+      ])
     ).toEqual({ quota: 150, count: 5, tokens: 15 })
   })
 
   test('uses hourly buckets for a one-day range and daily buckets for a week', () => {
     const start = new Date('2026-09-17T00:00:00')
     expect(
-      granularityForBillingRange(start, new Date('2026-09-17T23:59:59')),
+      granularityForBillingRange(start, new Date('2026-09-17T23:59:59'))
     ).toBe('hour')
     expect(
-      granularityForBillingRange(start, new Date('2026-09-24T00:00:00')),
+      granularityForBillingRange(start, new Date('2026-09-24T00:00:00'))
     ).toBe('day')
   })
 
   test('rejects ranges longer than 30 days', () => {
     const start = new Date('2026-09-01T00:00:00')
     expect(
-      isPortalBillingRangeTooLong(start, new Date('2026-09-20T00:00:00')),
+      isPortalBillingRangeTooLong(start, new Date('2026-09-20T00:00:00'))
     ).toBe(false)
     expect(
-      isPortalBillingRangeTooLong(start, new Date('2026-10-05T00:00:00')),
+      isPortalBillingRangeTooLong(start, new Date('2026-10-05T00:00:00'))
     ).toBe(true)
   })
 
@@ -175,7 +176,7 @@ describe('portal billing aggregations', () => {
     const end = new Date('2026-01-31T23:59:59')
     expect(isPortalBillingRangeTooLong(start, end)).toBe(true)
     expect(
-      isPortalBillingRangeTooLong(start, end, PORTAL_BILL_MAX_RANGE_SECONDS),
+      isPortalBillingRangeTooLong(start, end, PORTAL_BILL_MAX_RANGE_SECONDS)
     ).toBe(false)
   })
 
@@ -184,7 +185,10 @@ describe('portal billing aggregations', () => {
     const current = createPortalBillMonthRange(now, now)
     expect(current.start.getDate()).toBe(1)
     expect(current.end.getDate()).toBe(17)
-    const past = createPortalBillMonthRange(new Date('2026-01-10T12:00:00'), now)
+    const past = createPortalBillMonthRange(
+      new Date('2026-01-10T12:00:00'),
+      now
+    )
     expect(past.start.getMonth()).toBe(0)
     expect(past.end.getDate()).toBe(31)
   })
@@ -192,8 +196,8 @@ describe('portal billing aggregations', () => {
   test('lists recent billing months newest first', () => {
     expect(
       listPortalBillMonths(new Date('2026-09-17T15:30:00'), 3).map(
-        (month) => month.value,
-      ),
+        (month) => month.value
+      )
     ).toEqual(['2026-09', '2026-08', '2026-07'])
   })
 
@@ -224,8 +228,8 @@ describe('portal billing aggregations', () => {
     ]
     expect(
       summarizePortalBillingByModel(rows, 'Unknown', 'Other').map(
-        (share) => share.model,
-      ),
+        (share) => share.model
+      )
     ).toEqual(['gpt-4.1', 'deepseek-flash', 'claude-sonnet', 'mini'])
     const shares = summarizePortalBillingByModel(rows, 'Unknown', 'Other', 2)
     expect(shares.map((share) => share.model)).toEqual([
@@ -247,8 +251,8 @@ describe('portal billing aggregations', () => {
           { period: '2026-09', quota: 1 },
         ],
         'Cost',
-        now,
-      ),
+        now
+      )
     ).toEqual([
       { bucket: '2026-04', series: 'Cost', quota: 6 },
       { bucket: '2026-05', series: 'Cost', quota: 0 },
@@ -267,16 +271,11 @@ describe('portal billing aggregations', () => {
         range.start,
         range.end,
         PORTAL_BILLING_ALL_MODELS,
-        now,
-      ),
+        now
+      )
     ).toBe(true)
     expect(
-      isDefaultPortalBillingRange(
-        range.start,
-        range.end,
-        'deepseek-flash',
-        now,
-      ),
+      isDefaultPortalBillingRange(range.start, range.end, 'deepseek-flash', now)
     ).toBe(false)
   })
 
@@ -284,8 +283,8 @@ describe('portal billing aggregations', () => {
     expect(
       formatPortalBillingRangeLabel(
         new Date('2026-09-17T00:00:00'),
-        new Date('2026-09-17T23:59:59'),
-      ),
+        new Date('2026-09-17T23:59:59')
+      )
     ).toBe('09/17 - 09/17')
   })
 
@@ -295,35 +294,70 @@ describe('portal billing aggregations', () => {
     const points = buildPortalTimeSeries(
       [
         {
-          created_at: Math.floor(new Date('2026-09-17T15:00:00').getTime() / 1000),
+          created_at: Math.floor(
+            new Date('2026-09-17T15:00:00').getTime() / 1000
+          ),
           model_name: 'deepseek-flash',
           quota: 8,
         },
       ],
       start,
       end,
-      'Unknown',
+      'Unknown'
     )
     const buckets = [...new Set(points.map((point) => point.bucket))]
     expect(buckets.length).toBeGreaterThanOrEqual(24)
     const hit = points.find(
-      (point) =>
-        point.series === 'deepseek-flash' && point.quota === 8,
+      (point) => point.series === 'deepseek-flash' && point.quota === 8
     )
     expect(hit).toBeDefined()
     expect(points.every((point) => point.series === 'deepseek-flash')).toBe(
-      true,
+      true
     )
   })
 
   test('builds a stable commercial invoice number and closed-month date', () => {
     expect(buildPortalInvoiceNumber('2026-08', 7)).toBe('INV-2026-08-0007')
-    expect(buildPortalInvoiceDate('2026-08', new Date('2026-09-21T15:00:00'))).toBe(
-      '2026-08-31',
-    )
-    expect(buildPortalInvoiceDate('2026-09', new Date('2026-09-21T15:00:00'))).toBe(
-      '2026-09-21',
-    )
+    expect(
+      buildPortalInvoiceDate('2026-08', new Date('2026-09-21T15:00:00'))
+    ).toBe('2026-08-31')
+    expect(
+      buildPortalInvoiceDate('2026-09', new Date('2026-09-21T15:00:00'))
+    ).toBe('2026-09-21')
+  })
+
+  test('merges issued model usage and skips void invoices', () => {
+    expect(
+      summarizeIssuedInvoiceItems([
+        {
+          number: 'INV-02',
+          sequence: 2,
+          status: 'issued',
+          items: [{ model_name: 'gpt-a', quota: 50, count: 1, token_used: 15 }],
+        },
+        {
+          number: 'INV-01',
+          sequence: 1,
+          status: 'issued',
+          items: [
+            { model_name: 'gpt-a', quota: 100, count: 2, token_used: 40 },
+            { model_name: 'claude-b', quota: 20, count: 1, token_used: 10 },
+          ],
+        },
+        {
+          number: 'INV-03',
+          sequence: 3,
+          status: 'void',
+          items: [{ model_name: 'gpt-a', quota: 999, count: 9, token_used: 9 }],
+        },
+      ])
+    ).toEqual({
+      numbers: ['INV-01', 'INV-02'],
+      items: [
+        { model_name: 'gpt-a', quota: 150, count: 3, token_used: 55 },
+        { model_name: 'claude-b', quota: 20, count: 1, token_used: 10 },
+      ],
+    })
   })
 
   test('exports a statement CSV with invoice disclaimer and totals', () => {
@@ -347,7 +381,7 @@ describe('portal billing aggregations', () => {
           quota: 'Quota',
           total: 'Total',
         },
-      }),
+      })
     ).toBe(
       [
         '# Invoice',
@@ -358,7 +392,7 @@ describe('portal billing aggregations', () => {
         'Period,Model,Tokens,Requests,Quota',
         '2026-08,"gpt-a,preview",40,4,120',
         '2026-08,Total,40,4,120',
-      ].join('\n'),
+      ].join('\n')
     )
   })
 
@@ -366,7 +400,7 @@ describe('portal billing aggregations', () => {
     expect(
       buildPortalBillingCsv([
         { bucket: '09-17 15:00', series: 'gpt-4,preview', quota: 12 },
-      ]),
+      ])
     ).toBe('bucket,series,quota\n09-17 15:00,"gpt-4,preview",12')
   })
 
@@ -385,37 +419,33 @@ describe('portal billing aggregations', () => {
     expect(filterRowsByModelName(rows, null, 'Unknown')).toHaveLength(4)
     expect(
       filterRowsByModelName(rows, 'deepseek-flash', 'Unknown').map(
-        (row) => row.quota,
-      ),
+        (row) => row.quota
+      )
     ).toEqual([8, 2])
     expect(
-      filterRowsByModelName(rows, 'Unknown', 'Unknown').map((row) => row.quota),
+      filterRowsByModelName(rows, 'Unknown', 'Unknown').map((row) => row.quota)
     ).toEqual([1])
   })
 
   test('compacts same-day hourly axis labels but keeps dated labels for multi-day ranges', () => {
-    const sameDay = [
-      '09-18 00:00',
-      '09-18 08:00',
-      '09-18 23:00',
-    ]
+    const sameDay = ['09-18 00:00', '09-18 08:00', '09-18 23:00']
     expect(compactPortalBillingAxisLabel('09-18 08:00', sameDay)).toBe('08:00')
     expect(
       compactPortalBillingAxisLabel('09-18 08:00', [
         '09-17 23:00',
         '09-18 08:00',
-      ]),
+      ])
     ).toBe('09-18 08:00')
-    expect(
-      compactPortalBillingAxisLabel('09-18', ['09-17', '09-18']),
-    ).toBe('09-18')
+    expect(compactPortalBillingAxisLabel('09-18', ['09-17', '09-18'])).toBe(
+      '09-18'
+    )
   })
 
   test('keeps adjacent billing chart colors at least 40 degrees apart in hue', () => {
     for (let i = 0; i < PORTAL_BILLING_CHART_COLORS.length - 1; i++) {
       const delta = hueDistance(
         hexToHue(PORTAL_BILLING_CHART_COLORS[i]),
-        hexToHue(PORTAL_BILLING_CHART_COLORS[i + 1]),
+        hexToHue(PORTAL_BILLING_CHART_COLORS[i + 1])
       )
       expect(delta).toBeGreaterThanOrEqual(40)
     }
