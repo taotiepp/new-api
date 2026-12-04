@@ -23,6 +23,8 @@ export type PerformanceSeriesPoint = {
   success_rate: number
   avg_tps: number
   cache_rate: number
+  input_tokens: number
+  cache_tokens: number
 }
 
 export type PerformanceGroup = {

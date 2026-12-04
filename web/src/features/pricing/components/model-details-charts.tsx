@@ -29,6 +29,11 @@ import { VCHART_OPTION } from '@/lib/vchart'
 
 import type { LatencyTimePoint, UptimeDayPoint } from '../lib/mock-stats'
 
+export type CacheRateTimePoint = {
+  timestamp: string
+  cache_rate: number
+}
+
 function formatHourLabel(iso: string): string {
   const date = new Date(iso)
   const hours = date.getHours()
@@ -303,6 +308,116 @@ export function UptimeTrendChart(props: {
       {themeReady && spec && (
         <VChart
           key={`uptime-trend-${resolvedTheme}`}
+          spec={{
+            ...spec,
+            theme: resolvedTheme === 'dark' ? 'dark' : 'light',
+            background: 'transparent',
+          }}
+          option={VCHART_OPTION}
+        />
+      )}
+    </div>
+  )
+}
+
+// ---------------------------------------------------------------------------
+// Cache rate trend (24h, token-weighted point-line chart)
+// ---------------------------------------------------------------------------
+
+export function CacheRateTrendChart(props: {
+  series: CacheRateTimePoint[]
+  className?: string
+}) {
+  const { t } = useTranslation()
+  const { resolvedTheme, themeReady } = useChartTheme()
+  const { textColor, gridColor } = getChartThemeTokens(resolvedTheme)
+
+  const spec = useMemo(() => {
+    if (props.series.length === 0) return null
+
+    const rawData = props.series.map((point) => ({
+      time: formatHourLabel(point.timestamp),
+      cacheRate: Math.min(100, Math.max(0, point.cache_rate)),
+    }))
+    const data =
+      rawData.length === 1
+        ? [
+            { ...rawData[0], time: `${rawData[0].time}__start` },
+            { ...rawData[0], time: `${rawData[0].time}__end` },
+          ]
+        : rawData
+
+    return {
+      type: 'line' as const,
+      data: [{ id: 'cache-rate', values: data }],
+      xField: 'time',
+      yField: 'cacheRate',
+      smooth: true,
+      line: {
+        style: { stroke: '#6366f1', lineWidth: 2 },
+      },
+      point: {
+        visible: true,
+        style: { size: 5, fill: '#6366f1', stroke: '#ffffff', lineWidth: 1.5 },
+      },
+      tooltip: {
+        mark: {
+          title: {
+            value: (d: { time: string }) => stripUptimePointSuffix(d.time),
+          },
+          content: [
+            {
+              key: t('Cache rate'),
+              value: (d: { cacheRate: number }) => `${d.cacheRate.toFixed(2)}%`,
+            },
+          ],
+        },
+      },
+      axes: [
+        {
+          orient: 'bottom',
+          label: {
+            formatMethod: (val: number | string) =>
+              stripUptimePointSuffix(String(val)),
+            style: { fill: textColor, fontSize: 10 },
+          },
+          tick: { visible: false },
+        },
+        {
+          orient: 'left',
+          min: 0,
+          max: 100,
+          label: {
+            formatMethod: (val: number | string) => `${val}%`,
+            style: { fill: textColor, fontSize: 10 },
+          },
+          grid: {
+            visible: true,
+            style: { lineDash: [3, 3], stroke: gridColor },
+          },
+        },
+      ],
+    }
+  }, [gridColor, props.series, t, textColor])
+
+  if (props.series.length === 0) {
+    return (
+      <div
+        className={cn(
+          'text-muted-foreground flex h-48 items-center justify-center rounded-lg border text-xs',
+          props.className
+        )}
+      >
+        {t('No cache rate data available')}
+      </div>
+    )
+  }
+
+  return (
+    <div className={cn('h-56 sm:h-64', props.className)}>
+      {themeReady && spec && (
+        <VChart
+          key={`cache-rate-trend-${resolvedTheme}`}
           spec={{
             ...spec,
             theme: resolvedTheme === 'dark' ? 'dark' : 'light',

@@ -33,6 +33,8 @@ type BucketPoint struct {
 	SuccessRate  float64 `json:"success_rate"`
 	AvgTps       float64 `json:"avg_tps"`
 	CacheRate    float64 `json:"cache_rate"`
+	InputTokens  int64   `json:"input_tokens"`
+	CacheTokens  int64   `json:"cache_tokens"`
 }
 
 type GroupResult struct {

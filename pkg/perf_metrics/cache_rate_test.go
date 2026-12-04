@@ -54,5 +54,9 @@ func TestBuildQueryResultCacheRateWeightsTokens(t *testing.T) {
 	assert.Zero(t, byGroup["vip"].InputTokens)
 	require.Len(t, byGroup["default"].Series, 2)
 	assert.InDelta(t, 25, byGroup["default"].Series[0].CacheRate, 0.001)
+	assert.Equal(t, int64(100), byGroup["default"].Series[0].InputTokens)
+	assert.Equal(t, int64(25), byGroup["default"].Series[0].CacheTokens)
 	assert.Zero(t, byGroup["default"].Series[1].CacheRate)
+	assert.Equal(t, int64(300), byGroup["default"].Series[1].InputTokens)
+	assert.Zero(t, byGroup["default"].Series[1].CacheTokens)
 }

@@ -39,7 +39,11 @@ import { cn } from '@/lib/utils'
 
 import type { UptimeDayPoint } from '../lib/mock-stats'
 import type { PricingModel } from '../types'
-import { LatencyTrendChart, UptimeTrendChart } from './model-details-charts'
+import {
+  CacheRateTrendChart,
+  LatencyTrendChart,
+  UptimeTrendChart,
+} from './model-details-charts'
 import { UptimeSparkline } from './model-details-uptime-sparkline'
 
 function StatCard(props: {
@@ -109,6 +113,30 @@ function toLatencySeries(groups: PerformanceGroup[]) {
       ttft_ms: Math.round(
         values.reduce((sum, value) => sum + value, 0) / values.length
       ),
+    }))
+}
+
+function toCacheRateSeries(groups: PerformanceGroup[]) {
+  const byTs = new Map<number, { input: number; cache: number }>()
+  for (const group of groups) {
+    for (const point of group.series) {
+      if (!Number.isFinite(point.input_tokens) || point.input_tokens <= 0) {
+        continue
+      }
+      const current = byTs.get(point.ts) ?? { input: 0, cache: 0 }
+      current.input += point.input_tokens
+      current.cache += Number.isFinite(point.cache_tokens)
+        ? point.cache_tokens
+        : 0
+      byTs.set(point.ts, current)
+    }
+  }
+
+  return [...byTs.entries()]
+    .sort(([a], [b]) => a - b)
+    .map(([ts, value]) => ({
+      timestamp: new Date(ts * 1000).toISOString(),
+      cache_rate: Math.min(100, (value.cache / value.input) * 100),
     }))
 }
 
@@ -192,6 +220,7 @@ export function ModelDetailsPerformance(props: { model: PricingModel }) {
     [groups]
   )
   const latencySeries = useMemo(() => toLatencySeries(groups), [groups])
+  const cacheRateSeries = useMemo(() => toCacheRateSeries(groups), [groups])
   const uptimeSeries = useMemo(() => toUptimeSeries(groups), [groups])
   const uptimeByGroup = useMemo<Record<string, UptimeDayPoint[]>>(() => {
     const map: Record<string, UptimeDayPoint[]> = {}
@@ -346,6 +375,15 @@ export function ModelDetailsPerformance(props: { model: PricingModel }) {
           description={t('Average TTFT')}
         />
         <LatencyTrendChart series={latencySeries} />
+      </section>
+
+      <section>
+        <SectionHeader
+          icon={Database}
+          title={t('Cache rate trend (last 24h)')}
+          description={t('Cached input tokens divided by total input tokens')}
+        />
+        <CacheRateTrendChart series={cacheRateSeries} />
       </section>
 
       <section>

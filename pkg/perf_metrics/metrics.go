@@ -412,6 +412,8 @@ func bucketPoint(ts int64, value counters) BucketPoint {
 		SuccessRate:  successRate(value),
 		AvgTps:       avgTps(value),
 		CacheRate:    cacheRate(value),
+		InputTokens:  value.inputTokens,
+		CacheTokens:  value.cacheTokens,
 	}
 }
 
