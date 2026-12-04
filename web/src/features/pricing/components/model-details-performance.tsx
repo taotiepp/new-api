@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useQuery } from '@tanstack/react-query'
-import { AlertTriangle, HeartPulse, Timer } from 'lucide-react'
+import { AlertTriangle, Database, HeartPulse, Timer } from 'lucide-react'
 import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -79,6 +79,9 @@ type PerformanceRow = {
   avg_latency_ms: number
   success_rate: number
   avg_tps: number
+  cache_rate: number
+  input_tokens: number
+  cache_tokens: number
 }
 
 function toUptimePct(value: number): number {
@@ -182,6 +185,9 @@ export function ModelDetailsPerformance(props: { model: PricingModel }) {
         avg_latency_ms: group.avg_latency_ms,
         success_rate: group.success_rate,
         avg_tps: group.avg_tps,
+        cache_rate: group.cache_rate,
+        input_tokens: group.input_tokens,
+        cache_tokens: group.cache_tokens,
       })),
     [groups]
   )
@@ -219,11 +225,21 @@ export function ModelDetailsPerformance(props: { model: PricingModel }) {
       ? successRates.reduce((sum, value) => sum + value, 0) /
         successRates.length
       : 0
+  const cacheInputTokens = performances.reduce(
+    (sum, perf) => sum + perf.input_tokens,
+    0
+  )
+  const cacheTokens = performances.reduce(
+    (sum, perf) => sum + perf.cache_tokens,
+    0
+  )
+  const cacheRate =
+    cacheInputTokens > 0 ? (cacheTokens / cacheInputTokens) * 100 : Number.NaN
   const incidentCount = uptimeSeries.reduce((s, p) => s + p.incidents, 0)
 
   return (
     <div className='flex flex-col gap-4'>
-      <div className='grid grid-cols-1 gap-2 sm:grid-cols-3'>
+      <div className='grid grid-cols-2 gap-2 lg:grid-cols-4'>
         <StatCard
           icon={Timer}
           label='TPS'
@@ -234,6 +250,12 @@ export function ModelDetailsPerformance(props: { model: PricingModel }) {
           icon={Timer}
           label={t('Average latency')}
           value={formatLatency(avgLatency)}
+        />
+        <StatCard
+          icon={Database}
+          label={t('Cache rate')}
+          value={formatUptimePct(cacheRate)}
+          hint={t('Cached input tokens divided by total input tokens')}
         />
         <StatCard
           icon={HeartPulse}
@@ -254,7 +276,9 @@ export function ModelDetailsPerformance(props: { model: PricingModel }) {
         <SectionHeader
           icon={HeartPulse}
           title={t('Per-group performance')}
-          description={t('Average latency, TTFT, TPS, and success rate')}
+          description={t(
+            'Average latency, TTFT, TPS, cache rate, and success rate'
+          )}
         />
         <StaticDataTable
           className='rounded-lg'
@@ -290,6 +314,14 @@ export function ModelDetailsPerformance(props: { model: PricingModel }) {
               className: tableStyles.compactHeaderCellRight,
               cellClassName: tableStyles.compactMutedNumericCell,
               cell: (perf) => formatLatency(perf.avg_latency_ms),
+            },
+            {
+              id: 'cache',
+              header: t('Cache rate'),
+              className: tableStyles.compactHeaderCellRight,
+              cellClassName: tableStyles.compactNumericCell,
+              cell: (perf) =>
+                perf.input_tokens > 0 ? formatUptimePct(perf.cache_rate) : '—',
             },
             {
               id: 'success',

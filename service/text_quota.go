@@ -547,7 +547,17 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 		Group:            relayInfo.UsingGroup,
 		Other:            other,
 	})
+	inputTokens, cacheTokens := int64(0), int64(0)
+	if billingUsage != nil {
+		inputTokens, cacheTokens = perfmetrics.CacheRateTokens(
+			billingUsage.PromptTokens,
+			billingUsage.InputTokens,
+			billingUsage.PromptTokensDetails.CachedTokens,
+			billingUsage.PromptTokensDetails.CacheCreationTokensTotal(),
+			billingUsage.UsageSemantic == dto.BillingUsageSemanticAnthropic,
+		)
+	}
 	gopool.Go(func() {
-		perfmetrics.RecordRelaySample(relayInfo, true, int64(summary.CompletionTokens))
+		perfmetrics.RecordRelaySample(relayInfo, true, int64(summary.CompletionTokens), inputTokens, cacheTokens)
 	})
 }

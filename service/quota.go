@@ -397,7 +397,14 @@ func PostAudioConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, u
 		Other:            other,
 	})
 	gopool.Go(func() {
-		perfmetrics.RecordRelaySample(relayInfo, true, int64(usage.CompletionTokens))
+		inputTokens, cacheTokens := perfmetrics.CacheRateTokens(
+			usage.PromptTokens,
+			usage.InputTokens,
+			usage.PromptTokensDetails.CachedTokens,
+			usage.PromptTokensDetails.CacheCreationTokensTotal(),
+			usage.UsageSemantic == dto.BillingUsageSemanticAnthropic,
+		)
+		perfmetrics.RecordRelaySample(relayInfo, true, int64(usage.CompletionTokens), inputTokens, cacheTokens)
 	})
 }
 

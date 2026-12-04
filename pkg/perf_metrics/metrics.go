@@ -24,7 +24,7 @@ func Init() {
 	go flushLoop()
 }
 
-func RecordRelaySample(info *relaycommon.RelayInfo, success bool, outputTokens int64) {
+func RecordRelaySample(info *relaycommon.RelayInfo, success bool, outputTokens int64, inputTokens int64, cacheTokens int64) {
 	if info == nil {
 		return
 	}
@@ -42,6 +42,12 @@ func RecordRelaySample(info *relaycommon.RelayInfo, success bool, outputTokens i
 	if generationMs <= 0 {
 		generationMs = latencyMs
 	}
+	if inputTokens < 0 {
+		inputTokens = 0
+	}
+	if cacheTokens < 0 {
+		cacheTokens = 0
+	}
 	Record(Sample{
 		Model:        info.OriginModelName,
 		Group:        info.UsingGroup,
@@ -51,7 +57,28 @@ func RecordRelaySample(info *relaycommon.RelayInfo, success bool, outputTokens i
 		Success:      success,
 		OutputTokens: outputTokens,
 		GenerationMs: generationMs,
+		InputTokens:  inputTokens,
+		CacheTokens:  cacheTokens,
 	})
+}
+
+// CacheRateTokens returns the input-token denominator and cache-read numerator
+// for one settled request. OpenAI prompt totals already include cache reads and
+// writes. Claude input_tokens excludes both, so they are added back unless a
+// normalized input total is already present.
+func CacheRateTokens(promptTokens int, inputTokens int, cacheReadTokens int, cacheWriteTokens int, claudeSemantic bool) (int64, int64) {
+	cacheRead := int64(max(cacheReadTokens, 0))
+	input := int64(max(inputTokens, 0))
+	if input == 0 {
+		input = int64(max(promptTokens, 0))
+		if claudeSemantic {
+			input += cacheRead + int64(max(cacheWriteTokens, 0))
+		}
+	}
+	if input < cacheRead {
+		input = cacheRead
+	}
+	return input, cacheRead
 }
 
 func Record(sample Sample) {
@@ -104,6 +131,8 @@ func Query(params QueryParams) (QueryResult, error) {
 			ttftCount:      row.TtftCount,
 			outputTokens:   row.OutputTokens,
 			generationMs:   row.GenerationMs,
+			inputTokens:    row.InputTokens,
+			cacheTokens:    row.CacheTokens,
 		})
 	}
 
@@ -147,6 +176,8 @@ func QuerySummaryAll(hours int, groups []string) (SummaryAllResult, error) {
 			totalLatencyMs: row.TotalLatencyMs,
 			outputTokens:   row.OutputTokens,
 			generationMs:   row.GenerationMs,
+			inputTokens:    row.InputTokens,
+			cacheTokens:    row.CacheTokens,
 		}
 		mergeModelTotals(totals, row.ModelName, value)
 		mergeModelBucket(modelBuckets, row.ModelName, row.BucketTs, value)
@@ -187,6 +218,8 @@ func QuerySummaryAll(hours int, groups []string) (SummaryAllResult, error) {
 			AvgLatencyMs:        avgLatency,
 			SuccessRate:         math.Round(successRate*100) / 100,
 			AvgTps:              math.Round(avgTps*100) / 100,
+			CacheRate:           math.Round(cacheRate(total)*100) / 100,
+			InputTokens:         total.inputTokens,
 			RecentSuccessSeries: recentSuccessSeries(modelBuckets[name]),
 			RequestCount:        total.requestCount,
 		})
@@ -210,6 +243,8 @@ func mergeModelTotals(totals map[string]counters, modelName string, value counte
 	current.ttftCount += value.ttftCount
 	current.outputTokens += value.outputTokens
 	current.generationMs += value.generationMs
+	current.inputTokens += value.inputTokens
+	current.cacheTokens += value.cacheTokens
 	totals[modelName] = current
 }
 
@@ -228,6 +263,8 @@ func mergeModelBucket(modelBuckets map[string]map[int64]counters, modelName stri
 	current.ttftCount += value.ttftCount
 	current.outputTokens += value.outputTokens
 	current.generationMs += value.generationMs
+	current.inputTokens += value.inputTokens
+	current.cacheTokens += value.cacheTokens
 	modelBuckets[modelName][bucketTs] = current
 }
 
@@ -297,6 +334,8 @@ func mergeCounters(merged map[bucketKey]counters, key bucketKey, value counters)
 	current.ttftCount += value.ttftCount
 	current.outputTokens += value.outputTokens
 	current.generationMs += value.generationMs
+	current.inputTokens += value.inputTokens
+	current.cacheTokens += value.cacheTokens
 	merged[key] = current
 }
 
@@ -340,6 +379,8 @@ func buildQueryResult(modelName string, merged map[bucketKey]counters) QueryResu
 			total.ttftCount += value.ttftCount
 			total.outputTokens += value.outputTokens
 			total.generationMs += value.generationMs
+			total.inputTokens += value.inputTokens
+			total.cacheTokens += value.cacheTokens
 			series = append(series, bucketPoint(ts, value))
 		}
 
@@ -349,6 +390,9 @@ func buildQueryResult(modelName string, merged map[bucketKey]counters) QueryResu
 			AvgLatencyMs: avg(total.totalLatencyMs, total.requestCount),
 			SuccessRate:  successRate(total),
 			AvgTps:       avgTps(total),
+			CacheRate:    cacheRate(total),
+			InputTokens:  total.inputTokens,
+			CacheTokens:  total.cacheTokens,
 			Series:       series,
 		})
 	}
@@ -367,6 +411,7 @@ func bucketPoint(ts int64, value counters) BucketPoint {
 		AvgLatencyMs: avg(value.totalLatencyMs, value.requestCount),
 		SuccessRate:  successRate(value),
 		AvgTps:       avgTps(value),
+		CacheRate:    cacheRate(value),
 	}
 }
 
@@ -382,6 +427,17 @@ func successRate(value counters) float64 {
 		return 0
 	}
 	return float64(value.successCount) / float64(value.requestCount) * 100
+}
+
+func cacheRate(value counters) float64 {
+	if value.inputTokens <= 0 || value.cacheTokens <= 0 {
+		return 0
+	}
+	rate := float64(value.cacheTokens) / float64(value.inputTokens) * 100
+	if rate > 100 {
+		return 100
+	}
+	return rate
 }
 
 func avgTps(value counters) float64 {
@@ -414,6 +470,12 @@ func recordRedis(key bucketKey, sample Sample) {
 	if sample.OutputTokens > 0 && sample.GenerationMs > 0 {
 		pipe.HIncrBy(ctx, redisKey, "out", sample.OutputTokens)
 		pipe.HIncrBy(ctx, redisKey, "gen_ms", sample.GenerationMs)
+	}
+	if sample.InputTokens > 0 {
+		pipe.HIncrBy(ctx, redisKey, "in", sample.InputTokens)
+	}
+	if sample.CacheTokens > 0 {
+		pipe.HIncrBy(ctx, redisKey, "cache", sample.CacheTokens)
 	}
 	pipe.Expire(ctx, redisKey, time.Hour)
 	_, _ = pipe.Exec(ctx)
