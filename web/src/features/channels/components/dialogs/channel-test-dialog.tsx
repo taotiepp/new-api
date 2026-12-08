@@ -81,11 +81,13 @@ import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard'
 import { useIsMobile } from '@/hooks/use-mobile'
 import { handleServerError } from '@/lib/handle-server-error'
 
-import { updateChannel } from '../../api'
+import { probeChannelGzip, updateChannel } from '../../api'
 import {
   channelsQueryKeys,
   formatResponseTime,
   handleTestChannel,
+  readGzipRequestBody,
+  writeGzipRequestBody,
 } from '../../lib'
 import type {
   Channel,
@@ -116,6 +118,8 @@ type TestResult = {
   error?: string
   errorCode?: string
 }
+
+type GzipProbeStatus = 'idle' | 'testing' | 'supported' | 'unsupported' | 'baseline_failed'
 
 type BatchProgress = {
   total: number
@@ -324,6 +328,13 @@ function ChannelTestDialogContent({
   > | null>(null)
   const [endpointType, setEndpointType] = useState('auto')
   const [isStreamTest, setIsStreamTest] = useState(false)
+  const [channelSetting, setChannelSetting] = useState(currentRow.setting ?? '')
+  const [gzipEnabled, setGzipEnabled] = useState(() =>
+    readGzipRequestBody(currentRow.setting)
+  )
+  const [gzipSaving, setGzipSaving] = useState(false)
+  const [gzipProbeStatus, setGzipProbeStatus] = useState<GzipProbeStatus>('idle')
+  const [gzipProbeMessage, setGzipProbeMessage] = useState('')
   const [searchTerm, setSearchTerm] = useState('')
   const [testResults, setTestResults] = useState<Record<string, TestResult>>({})
   const [rowSelection, setRowSelection] = useState<RowSelectionState>({})
@@ -391,6 +402,11 @@ function ChannelTestDialogContent({
     batchStopRequestedRef.current = true
     setEndpointType('auto')
     setIsStreamTest(false)
+    setChannelSetting(currentRow.setting ?? '')
+    setGzipEnabled(readGzipRequestBody(currentRow.setting))
+    setGzipSaving(false)
+    setGzipProbeStatus('idle')
+    setGzipProbeMessage('')
     setSearchTerm('')
     setTestResults({})
     setRowSelection({})
@@ -403,7 +419,7 @@ function ChannelTestDialogContent({
     setIsDeletingFailed(false)
     setFailureDetails(null)
     setPagination({ pageIndex: 0, pageSize: 30 })
-  }, [])
+  }, [currentRow.setting])
 
   const streamDisabled = STREAM_INCOMPATIBLE_ENDPOINTS.has(endpointType)
   const effectiveStreamTest = !streamDisabled && isStreamTest
@@ -451,6 +467,94 @@ function ChannelTestDialogContent({
   const failedModels = useMemo(
     () => models.filter((model) => testResults[model]?.status === 'error'),
     [models, testResults]
+  )
+
+  const resolveGzipProbeModel = useCallback(() => {
+    const selected = Object.entries(rowSelection)
+      .filter(([, selectedModel]) => selectedModel)
+      .map(([model]) => model)
+    if (selected.length === 1) return selected[0]
+    return defaultTestModel || models[0] || ''
+  }, [defaultTestModel, models, rowSelection])
+
+  const handleProbeGzip = useCallback(async () => {
+    const model = resolveGzipProbeModel()
+    if (!model) {
+      toast.error(t('Add a model before testing gzip support'))
+      return
+    }
+    setGzipProbeStatus('testing')
+    setGzipProbeMessage('')
+    try {
+      const response = await probeChannelGzip(currentRow.id, {
+        model,
+        endpoint_type: endpointType === 'auto' ? undefined : endpointType,
+        stream: effectiveStreamTest || undefined,
+      })
+      if (!response.success || response.gzip_supported === undefined) {
+        setGzipProbeStatus('baseline_failed')
+        setGzipProbeMessage(
+          response.message ||
+            t(
+              'The plain test request failed, so gzip support was not checked.'
+            )
+        )
+        return
+      }
+      if (response.gzip_supported) {
+        setGzipProbeStatus('supported')
+        setGzipProbeMessage(t('Upstream accepts gzip request bodies.'))
+        return
+      }
+      setGzipProbeStatus('unsupported')
+      setGzipProbeMessage(
+        response.message || t('Upstream rejected the gzip request body.')
+      )
+    } catch (error: unknown) {
+      setGzipProbeStatus('baseline_failed')
+      setGzipProbeMessage(
+        t('The plain test request failed, so gzip support was not checked.')
+      )
+      handleServerError(error, t('Test failed'))
+    }
+  }, [
+    currentRow.id,
+    effectiveStreamTest,
+    endpointType,
+    resolveGzipProbeModel,
+    t,
+  ])
+
+  const handleGzipEnabledChange = useCallback(
+    async (checked: boolean) => {
+      const previous = gzipEnabled
+      setGzipEnabled(checked)
+      setGzipSaving(true)
+      try {
+        const setting = writeGzipRequestBody(channelSetting, checked)
+        const response = await updateChannel(currentRow.id, { setting })
+        if (!response.success) {
+          setGzipEnabled(previous)
+          handleServerError(response, t('Failed to update the gzip setting'))
+          return
+        }
+        setChannelSetting(setting)
+        toast.success(
+          checked
+            ? t('Gzip is enabled for this channel')
+            : t('Gzip is disabled for this channel')
+        )
+        void queryClient.invalidateQueries({
+          queryKey: channelsQueryKeys.lists(),
+        })
+      } catch (error: unknown) {
+        setGzipEnabled(previous)
+        handleServerError(error, t('Failed to update the gzip setting'))
+      } finally {
+        setGzipSaving(false)
+      }
+    },
+    [channelSetting, currentRow.id, gzipEnabled, queryClient, t]
   )
 
   const filteredModels = useMemo(() => {
@@ -817,6 +921,14 @@ function ChannelTestDialogContent({
   )
 
   const isAnyTesting = testingModels.size > 0 || isBatchTesting
+  let gzipProbeDescription = t(
+    'Send one plain request and one forced gzip request. Everyday traffic uses gzip only for bodies of at least 16 KB, and only after this switch is on.'
+  )
+  if (gzipProbeStatus === 'testing') {
+    gzipProbeDescription = t('Testing gzip support...')
+  } else if (gzipProbeStatus !== 'idle') {
+    gzipProbeDescription = gzipProbeMessage
+  }
   const isFilteringModels = searchTerm.trim().length > 0
   const testAllButtonLabel = isFilteringModels
     ? t('Test {{count}} matching models', { count: filteredModels.length })
@@ -1012,6 +1124,43 @@ function ChannelTestDialogContent({
               <p className='text-muted-foreground text-xs'>
                 {t('Enable streaming mode for the test request.')}
               </p>
+            </div>
+          </div>
+
+          <div className='grid gap-3 border-y px-4 py-3 md:grid-cols-[minmax(0,1fr)_auto] md:items-center'>
+            <div className='min-w-0 space-y-1'>
+              <p className='text-sm font-medium'>{t('Gzip support')}</p>
+              <p className='text-muted-foreground text-xs'>
+                {gzipProbeDescription}
+              </p>
+            </div>
+            <div className='flex flex-wrap items-center gap-3'>
+              <Button
+                type='button'
+                size='sm'
+                variant='outline'
+                onClick={() => {
+                  void handleProbeGzip()
+                }}
+                disabled={gzipProbeStatus === 'testing' || gzipSaving}
+              >
+                {gzipProbeStatus === 'testing'
+                  ? t('Testing gzip...')
+                  : t('Test gzip support')}
+              </Button>
+              <div className='flex items-center gap-2'>
+                <Switch
+                  id='gzip-channel-toggle'
+                  checked={gzipEnabled}
+                  onCheckedChange={(checked) => {
+                    void handleGzipEnabledChange(checked)
+                  }}
+                  disabled={gzipSaving || gzipProbeStatus === 'testing'}
+                />
+                <Label htmlFor='gzip-channel-toggle'>
+                  {t('Enable gzip for this channel')}
+                </Label>
+              </div>
             </div>
           </div>
 

@@ -302,6 +302,7 @@ const SENSITIVE_FORM_FIELDS = [
   'http_protocol',
   'http2_connection_shards',
   'pass_through_body_enabled',
+  'gzip_request_body',
   'system_prompt',
   'system_prompt_override',
   'allow_service_tier',
@@ -355,6 +356,7 @@ function hasAdvancedSettingsValues(values: ChannelFormValues): boolean {
     values.force_format ||
     values.thinking_to_content ||
     values.pass_through_body_enabled ||
+    values.gzip_request_body ||
     values.system_prompt_override ||
     (values.http_protocol && values.http_protocol !== 'auto') ||
     (values.http2_connection_shards != null &&
@@ -719,6 +721,7 @@ export function ChannelMutateDrawer({
   const currentForceFormat = form.watch('force_format')
   const currentThinkingToContent = form.watch('thinking_to_content')
   const currentPassThroughBodyEnabled = form.watch('pass_through_body_enabled')
+  const currentGzipRequestBody = form.watch('gzip_request_body')
   const currentDisableTaskPollingSleep = form.watch(
     'disable_task_polling_sleep'
   )
@@ -1011,6 +1014,7 @@ export function ChannelMutateDrawer({
     currentForceFormat ||
     currentThinkingToContent ||
     currentPassThroughBodyEnabled ||
+    currentGzipRequestBody ||
     currentDisableTaskPollingSleep ||
     currentProxy?.trim() ||
     currentSystemPrompt?.trim() ||
@@ -4347,6 +4351,31 @@ export function ChannelMutateDrawer({
 
                               <FormField
                                 control={form.control}
+                                name='gzip_request_body'
+                                render={({ field }) => (
+                                  <FormItem className='flex items-center justify-between px-4 py-3'>
+                                    <div className='space-y-0.5'>
+                                      <FormLabel>
+                                        {t('Gzip upstream request body')}
+                                      </FormLabel>
+                                      <FormDescription>
+                                        {t(
+                                          'Compress upstream request bodies of at least 16 KB with gzip. The upstream must accept Content-Encoding: gzip. new-api does.'
+                                        )}
+                                      </FormDescription>
+                                    </div>
+                                    <FormControl>
+                                      <Switch
+                                        checked={field.value}
+                                        onCheckedChange={field.onChange}
+                                      />
+                                    </FormControl>
+                                  </FormItem>
+                                )}
+                              />
+
+                              <FormField
+                                control={form.control}
                                 name='disable_task_polling_sleep'
                                 render={({ field }) => (
                                   <FormItem className='flex items-center justify-between px-4 py-3'>
@@ -4418,12 +4447,13 @@ export function ChannelMutateDrawer({
                                     ]}
                                     value={field.value || 'auto'}
                                     onValueChange={(value) => {
-                                      const nextProtocol =
-                                        value === 'http1'
-                                          ? 'http1'
-                                          : value === 'http2'
-                                            ? 'http2'
-                                            : 'auto'
+                                      let nextProtocol: 'auto' | 'http1' | 'http2' =
+                                        'auto'
+                                      if (value === 'http1') {
+                                        nextProtocol = 'http1'
+                                      } else if (value === 'http2') {
+                                        nextProtocol = 'http2'
+                                      }
                                       field.onChange(nextProtocol)
                                       if (nextProtocol !== 'http2') {
                                         form.setValue(

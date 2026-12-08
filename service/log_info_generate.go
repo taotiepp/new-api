@@ -82,6 +82,16 @@ func AppendRelayLogAdminInfo(ctx *gin.Context, relayInfo *relaycommon.RelayInfo,
 		if relayInfo.ConversionDiagnosticsTruncated() {
 			other.SetAdmin("conversion_diagnostics_truncated", true)
 		}
+		if gzipRequest := relayInfo.GzipRequest; gzipRequest != nil {
+			record := map[string]any{
+				"used":           gzipRequest.Used,
+				"original_bytes": gzipRequest.OriginalBytes,
+			}
+			if gzipRequest.HasCompressedBytes {
+				record["compressed_bytes"] = gzipRequest.CompressedBytes
+			}
+			other.SetAdmin("gzip_request", record)
+		}
 	}
 	if common.GetContextKeyBool(ctx, constant.ContextKeyChannelIsMultiKey) {
 		other.SetAdmin("is_multi_key", true)

@@ -766,6 +766,27 @@ export function DetailsDialog(props: DetailsDialogProps) {
             />
           )}
 
+          {props.isAdmin && other?.admin_info?.gzip_request && (
+            <>
+              <DetailRow
+                label={t('Gzip used')}
+                value={other.admin_info.gzip_request.used ? t('Yes') : t('No')}
+              />
+              <DetailRow
+                label={t('Bytes before compression')}
+                value={String(other.admin_info.gzip_request.original_bytes ?? 0)}
+                mono
+              />
+              {other.admin_info.gzip_request.compressed_bytes != null && (
+                <DetailRow
+                  label={t('Bytes after compression')}
+                  value={String(other.admin_info.gzip_request.compressed_bytes)}
+                  mono
+                />
+              )}
+            </>
+          )}
+
           {showTiming && props.log.use_time > 0 && (
             <DetailRow
               label={t('Response Time')}

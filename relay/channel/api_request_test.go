@@ -1,13 +1,20 @@
 package channel
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -204,4 +211,169 @@ func TestProcessHeaderOverride_PassHeadersTemplateSetsRuntimeHeaders(t *testing.
 	require.Equal(t, "Codex CLI", upstreamReq.Header.Get("Originator"))
 	require.Equal(t, "sess-123", upstreamReq.Header.Get("Session_id"))
 	require.Empty(t, upstreamReq.Header.Get("X-Codex-Beta-Features"))
+}
+
+func repetitiveJSONOverGzipMin() []byte {
+	chunk := `{"role":"user","content":"hello"}`
+	return []byte(strings.Repeat(chunk, gzipRequestMinBytes/len(chunk)+8))
+}
+
+func TestApplyGzipRequestBodyCompressesRepetitiveJSON(t *testing.T) {
+	t.Parallel()
+
+	original := repetitiveJSONOverGzipMin()
+	req := httptest.NewRequest(http.MethodPost, "https://example.com/v1/chat/completions", bytes.NewReader(original))
+	req.Header.Set("Content-Length", "999")
+
+	stats, err := applyGzipRequestBody(req, false)
+	require.NoError(t, err)
+	require.True(t, stats.used)
+	require.Equal(t, len(original), stats.originalBytes)
+	require.Equal(t, int(req.ContentLength), stats.compressedBytes)
+	require.Equal(t, "gzip", req.Header.Get("Content-Encoding"))
+	require.Empty(t, req.Header.Get("Content-Length"))
+	require.Less(t, req.ContentLength, int64(len(original)))
+
+	compressed, err := io.ReadAll(req.Body)
+	require.NoError(t, err)
+	assert.Len(t, compressed, int(req.ContentLength))
+
+	reader, err := gzip.NewReader(bytes.NewReader(compressed))
+	require.NoError(t, err)
+	decoded, err := io.ReadAll(reader)
+	require.NoError(t, err)
+	require.NoError(t, reader.Close())
+	assert.Equal(t, original, decoded)
+
+	replay, err := req.GetBody()
+	require.NoError(t, err)
+	replayed, err := io.ReadAll(replay)
+	require.NoError(t, err)
+	assert.Equal(t, compressed, replayed)
+}
+
+func TestApplyGzipRequestBodyKeepsSmallerPlainBody(t *testing.T) {
+	t.Parallel()
+
+	req := httptest.NewRequest(http.MethodPost, "https://example.com/v1/chat/completions", bytes.NewReader([]byte("hi")))
+	stats, err := applyGzipRequestBody(req, false)
+	require.NoError(t, err)
+	require.False(t, stats.used)
+	require.Equal(t, 2, stats.originalBytes)
+	require.False(t, stats.hasCompressedBytes)
+	require.Empty(t, req.Header.Get("Content-Encoding"))
+
+	body, err := io.ReadAll(req.Body)
+	require.NoError(t, err)
+	assert.Equal(t, "hi", string(body))
+	assert.EqualValues(t, 2, req.ContentLength)
+}
+
+func TestApplyGzipRequestBodySkipsCompressibleBodyBelowThreshold(t *testing.T) {
+	t.Parallel()
+
+	original := []byte(strings.Repeat(`{"role":"user","content":"hello"}`, 40))
+	require.Less(t, len(original), gzipRequestMinBytes)
+	req := httptest.NewRequest(http.MethodPost, "https://example.com/v1/chat/completions", bytes.NewReader(original))
+
+	stats, err := applyGzipRequestBody(req, false)
+	require.NoError(t, err)
+	require.False(t, stats.used)
+	require.Equal(t, len(original), stats.originalBytes)
+	require.False(t, stats.hasCompressedBytes)
+	require.Empty(t, req.Header.Get("Content-Encoding"))
+
+	body, err := io.ReadAll(req.Body)
+	require.NoError(t, err)
+	assert.Equal(t, original, body)
+}
+
+func TestApplyGzipRequestBodyForceCompressesSmallPayload(t *testing.T) {
+	t.Parallel()
+
+	original := []byte("hi")
+	req := httptest.NewRequest(http.MethodPost, "https://example.com/v1/chat/completions", bytes.NewReader(original))
+
+	stats, err := applyGzipRequestBody(req, true)
+	require.NoError(t, err)
+	require.True(t, stats.used)
+	require.Equal(t, len(original), stats.originalBytes)
+	require.Equal(t, int(req.ContentLength), stats.compressedBytes)
+	require.Equal(t, "gzip", req.Header.Get("Content-Encoding"))
+	require.Greater(t, req.ContentLength, int64(len(original)))
+
+	compressed, err := io.ReadAll(req.Body)
+	require.NoError(t, err)
+	reader, err := gzip.NewReader(bytes.NewReader(compressed))
+	require.NoError(t, err)
+	decoded, err := io.ReadAll(reader)
+	require.NoError(t, err)
+	require.NoError(t, reader.Close())
+	assert.Equal(t, original, decoded)
+}
+
+func TestApplyGzipRequestBodySkipsEncodedAndGet(t *testing.T) {
+	t.Parallel()
+
+	encoded := httptest.NewRequest(http.MethodPost, "https://example.com/v1/chat/completions", bytes.NewReader([]byte("already")))
+	encoded.Header.Set("Content-Encoding", "gzip")
+	_, err := applyGzipRequestBody(encoded, false)
+	require.NoError(t, err)
+	body, err := io.ReadAll(encoded.Body)
+	require.NoError(t, err)
+	assert.Equal(t, "already", string(body))
+
+	getReq := httptest.NewRequest(http.MethodGet, "https://example.com/v1/models", bytes.NewReader([]byte(strings.Repeat("x", 200))))
+	_, err = applyGzipRequestBody(getReq, false)
+	require.NoError(t, err)
+	require.Empty(t, getReq.Header.Get("Content-Encoding"))
+}
+
+func TestDoRequestGzipRequestBodySendsCompressedPayload(t *testing.T) {
+	service.InitHttpClient()
+	gin.SetMode(gin.TestMode)
+
+	original := repetitiveJSONOverGzipMin()
+	type received struct {
+		encoding string
+		body     []byte
+	}
+	receivedCh := make(chan received, 1)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, readErr := io.ReadAll(r.Body)
+		if readErr != nil {
+			body = nil
+		}
+		receivedCh <- received{encoding: r.Header.Get("Content-Encoding"), body: body}
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(upstream.Close)
+
+	recorder := httptest.NewRecorder()
+	ctx, _ := gin.CreateTestContext(recorder)
+	ctx.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	req, err := http.NewRequest(http.MethodPost, upstream.URL, bytes.NewReader(original))
+	require.NoError(t, err)
+	info := &relaycommon.RelayInfo{
+		ChannelMeta: &relaycommon.ChannelMeta{
+			ChannelSetting: dto.ChannelSettings{GzipRequestBody: true},
+		},
+	}
+
+	resp, err := doRequest(ctx, req, info)
+	require.NoError(t, err)
+	require.NoError(t, resp.Body.Close())
+
+	got := <-receivedCh
+	assert.Equal(t, "gzip", got.encoding)
+	reader, err := gzip.NewReader(bytes.NewReader(got.body))
+	require.NoError(t, err)
+	decoded, err := io.ReadAll(reader)
+	require.NoError(t, err)
+	require.NoError(t, reader.Close())
+	assert.Equal(t, original, decoded)
+	require.NotNil(t, info.GzipRequest)
+	assert.True(t, info.GzipRequest.Used)
+	assert.Equal(t, len(original), info.GzipRequest.OriginalBytes)
+	assert.Equal(t, len(got.body), info.GzipRequest.CompressedBytes)
 }

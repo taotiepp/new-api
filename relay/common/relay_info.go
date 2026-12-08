@@ -171,8 +171,16 @@ type RelayInfo struct {
 	SubscriptionAmountUsedAfterPreConsume int64
 	IsClaudeBetaQuery                     bool // /v1/messages?beta=true
 	IsChannelTest                         bool // channel test request
-	RetryIndex                            int
-	LastError                             *types.NewAPIError
+	// ForceGzipRequestBody sends a gzip request body even when compression does
+	// not shrink it and the body is below the size threshold. Gzip support
+	// probes use this so a short test payload still reaches the upstream with
+	// Content-Encoding: gzip.
+	ForceGzipRequestBody bool
+	// GzipRequest is set when this attempt evaluated request-body gzip. Nil
+	// means the channel switch was off.
+	GzipRequest *GzipRequestStats
+	RetryIndex  int
+	LastError   *types.NewAPIError
 	// RetryWithoutEncryptedContent is set after upstream rejects encrypted
 	// reasoning, or an incomplete Responses stream is retried with the token
 	// switch on. The next attempt drops that ciphertext, replaces the session
@@ -241,6 +249,15 @@ type RelayInfo struct {
 	*ResponsesUsageInfo
 	*ChannelMeta
 	*TaskRelayInfo
+}
+
+// GzipRequestStats is the upstream request-body gzip record copied onto the
+// admin request log.
+type GzipRequestStats struct {
+	Used               bool
+	OriginalBytes      int
+	CompressedBytes    int
+	HasCompressedBytes bool
 }
 
 func (info *RelayInfo) InitChannelMeta(c *gin.Context) {

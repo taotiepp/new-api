@@ -88,6 +88,7 @@ export interface ChannelSettings {
   thinking_to_content?: boolean
   proxy?: string
   pass_through_body_enabled?: boolean
+  gzip_request_body?: boolean
   system_prompt?: string
   system_prompt_override?: boolean
   http_protocol?: 'auto' | 'http1' | 'http2' | string
@@ -190,6 +191,7 @@ export interface ChannelTestResponse {
   message?: string
   error_code?: string
   time?: number
+  gzip_supported?: boolean
   data?: {
     response_time?: number
     error?: string

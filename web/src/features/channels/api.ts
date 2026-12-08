@@ -241,6 +241,22 @@ export async function testChannel(
   return res.data
 }
 
+export async function probeChannelGzip(
+  id: number,
+  params?: { model?: string; endpoint_type?: string; stream?: boolean }
+): Promise<ChannelTestResponse> {
+  const res = await api.get(
+    `/api/channel/test/${id}`,
+    channelActionConfig({
+      params: {
+        ...params,
+        gzip_probe: true,
+      },
+    })
+  )
+  return res.data
+}
+
 /**
  * Update channel balance
  */

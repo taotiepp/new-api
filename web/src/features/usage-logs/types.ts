@@ -143,6 +143,11 @@ export interface LogOtherData {
       original: number
       clamped: number
     }
+    gzip_request?: {
+      used?: boolean
+      original_bytes?: number
+      compressed_bytes?: number
+    }
     // The upstream response captured for this failure. Empty means the
     // response was read and contained nothing. Admin-only.
     upstream_body?: string

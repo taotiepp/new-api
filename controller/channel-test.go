@@ -69,7 +69,15 @@ func resolveChannelTestUserID(c *gin.Context) (int, error) {
 	return rootUser.Id, nil
 }
 
-func testChannel(ctx context.Context, channel *model.Channel, testUserID int, testModel string, endpointType string, isStream bool) testResult {
+type channelGzipMode int
+
+const (
+	channelGzipFromSetting channelGzipMode = iota
+	channelGzipDisabled
+	channelGzipForced
+)
+
+func testChannel(ctx context.Context, channel *model.Channel, testUserID int, testModel string, endpointType string, isStream bool, gzipMode channelGzipMode) testResult {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -241,6 +249,14 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 
 	info.IsChannelTest = true
 	info.InitChannelMeta(c)
+	switch gzipMode {
+	case channelGzipDisabled:
+		info.ChannelSetting.GzipRequestBody = false
+		info.ForceGzipRequestBody = false
+	case channelGzipForced:
+		info.ChannelSetting.GzipRequestBody = true
+		info.ForceGzipRequestBody = true
+	}
 
 	err = attachTestBillingRequestInput(info, request)
 	if err != nil {
@@ -842,6 +858,70 @@ func buildTestRequest(model string, endpointType string, channel *model.Channel,
 	return testRequest
 }
 
+func parseOptionalBoolQuery(raw string) (bool, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return false, nil
+	}
+	parsed, err := strconv.ParseBool(raw)
+	if err != nil {
+		return false, fmt.Errorf("invalid gzip_probe: %s", raw)
+	}
+	return parsed, nil
+}
+
+func channelTestFailureMessage(result testResult) string {
+	if result.newAPIError != nil {
+		return result.newAPIError.Error()
+	}
+	if result.localErr != nil {
+		return result.localErr.Error()
+	}
+	return ""
+}
+
+// probeChannelGzip compares one plain request with one forced-gzip request.
+// The plain request has to succeed before a gzip rejection means the upstream
+// does not accept compressed request bodies.
+func probeChannelGzip(c *gin.Context, ctx context.Context, channel *model.Channel, testUserID int, testModel string, endpointType string, isStream bool) {
+	plain := testChannel(ctx, channel, testUserID, testModel, endpointType, isStream, channelGzipDisabled)
+	if message := channelTestFailureMessage(plain); message != "" {
+		resp := gin.H{
+			"success": false,
+			"message": message,
+			"time":    0.0,
+		}
+		if plain.newAPIError != nil {
+			resp["error_code"] = plain.newAPIError.GetErrorCode()
+		}
+		c.JSON(http.StatusOK, resp)
+		return
+	}
+
+	started := time.Now()
+	gzipped := testChannel(ctx, channel, testUserID, testModel, endpointType, isStream, channelGzipForced)
+	consumedTime := float64(time.Since(started).Milliseconds()) / 1000.0
+	if message := channelTestFailureMessage(gzipped); message != "" {
+		resp := gin.H{
+			"success":        true,
+			"gzip_supported": false,
+			"message":        message,
+			"time":           consumedTime,
+		}
+		if gzipped.newAPIError != nil {
+			resp["error_code"] = gzipped.newAPIError.GetErrorCode()
+		}
+		c.JSON(http.StatusOK, resp)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"success":        true,
+		"gzip_supported": true,
+		"message":        "",
+		"time":           consumedTime,
+	})
+}
+
 func TestChannel(c *gin.Context) {
 	channelId, err := strconv.Atoi(c.Param("id"))
 	if err != nil {
@@ -864,6 +944,11 @@ func TestChannel(c *gin.Context) {
 	testModel := c.Query("model")
 	endpointType := c.Query("endpoint_type")
 	isStream, _ := strconv.ParseBool(c.Query("stream"))
+	gzipProbe, err := parseOptionalBoolQuery(c.Query("gzip_probe"))
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
 	testUserID, err := resolveChannelTestUserID(c)
 	if err != nil {
 		common.ApiError(c, err)
@@ -874,7 +959,11 @@ func TestChannel(c *gin.Context) {
 	if c.Request != nil {
 		requestCtx = c.Request.Context()
 	}
-	result := testChannel(requestCtx, channel, testUserID, testModel, endpointType, isStream)
+	if gzipProbe {
+		probeChannelGzip(c, requestCtx, channel, testUserID, testModel, endpointType, isStream)
+		return
+	}
+	result := testChannel(requestCtx, channel, testUserID, testModel, endpointType, isStream, channelGzipFromSetting)
 	if result.localErr != nil {
 		resp := gin.H{
 			"success": false,
@@ -921,7 +1010,7 @@ func testChannelForHealthCheck(ctx context.Context, channel *model.Channel, test
 	summary := channelTestSummary{}
 	isChannelEnabled := channel.Status == common.ChannelStatusEnabled
 	tik := time.Now()
-	result := testChannel(ctx, channel, testUserID, "", "", shouldUseStreamForAutomaticChannelTest(channel))
+	result := testChannel(ctx, channel, testUserID, "", "", shouldUseStreamForAutomaticChannelTest(channel), channelGzipFromSetting)
 	milliseconds := time.Since(tik).Milliseconds()
 	if ctx.Err() != nil {
 		return summary

@@ -1,6 +1,8 @@
 package channel
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"errors"
 	"fmt"
@@ -495,7 +497,110 @@ func keepUpstreamRedirectResponse(_ *http.Request, _ []*http.Request) error {
 	return http.ErrUseLastResponse
 }
 
+// gzipRequestMinBytes is the smallest upstream body that normal traffic will
+// gzip. Shorter bodies stay plain because the CPU cost outweighs the savings.
+// Probes pass force=true and ignore this threshold.
+const gzipRequestMinBytes = 16 << 10
+
+type gzipRequestStats struct {
+	recorded           bool
+	used               bool
+	originalBytes      int
+	compressedBytes    int
+	hasCompressedBytes bool
+}
+
+// applyGzipRequestBody compresses an upstream request body when the channel
+// opts in and the body reaches gzipRequestMinBytes. Unless force is set, the
+// compressed payload replaces the body only when it is smaller. GetBody is
+// rewritten so a later HTTP retry replays the same bytes.
+func applyGzipRequestBody(req *http.Request, force bool) (gzipRequestStats, error) {
+	if req == nil || req.Body == nil || req.Body == http.NoBody {
+		return gzipRequestStats{}, nil
+	}
+	switch req.Method {
+	case http.MethodGet, http.MethodHead, http.MethodOptions, http.MethodTrace:
+		return gzipRequestStats{}, nil
+	}
+	if req.Header.Get("Content-Encoding") != "" || req.ContentLength == 0 {
+		return gzipRequestStats{}, nil
+	}
+	if !force && req.ContentLength > 0 && req.ContentLength < gzipRequestMinBytes {
+		return gzipRequestStats{recorded: true, originalBytes: int(req.ContentLength)}, nil
+	}
+
+	payload, err := io.ReadAll(req.Body)
+	if err != nil {
+		return gzipRequestStats{}, err
+	}
+	_ = req.Body.Close()
+	if len(payload) == 0 {
+		req.Body = http.NoBody
+		req.ContentLength = 0
+		req.GetBody = func() (io.ReadCloser, error) {
+			return http.NoBody, nil
+		}
+		return gzipRequestStats{}, nil
+	}
+	if !force && len(payload) < gzipRequestMinBytes {
+		setReplayableRequestBody(req, payload)
+		return gzipRequestStats{recorded: true, originalBytes: len(payload)}, nil
+	}
+
+	var compressed bytes.Buffer
+	writer, err := gzip.NewWriterLevel(&compressed, gzip.BestSpeed)
+	if err != nil {
+		return gzipRequestStats{}, err
+	}
+	if _, err = writer.Write(payload); err != nil {
+		_ = writer.Close()
+		return gzipRequestStats{}, err
+	}
+	if err = writer.Close(); err != nil {
+		return gzipRequestStats{}, err
+	}
+	stats := gzipRequestStats{
+		recorded:           true,
+		originalBytes:      len(payload),
+		compressedBytes:    compressed.Len(),
+		hasCompressedBytes: true,
+	}
+	if !force && compressed.Len() >= len(payload) {
+		setReplayableRequestBody(req, payload)
+		return stats, nil
+	}
+
+	setReplayableRequestBody(req, bytes.Clone(compressed.Bytes()))
+	req.Header.Set("Content-Encoding", "gzip")
+	req.Header.Del("Content-Length")
+	stats.used = true
+	stats.compressedBytes = int(req.ContentLength)
+	return stats, nil
+}
+
+func setReplayableRequestBody(req *http.Request, payload []byte) {
+	req.Body = io.NopCloser(bytes.NewReader(payload))
+	req.ContentLength = int64(len(payload))
+	req.GetBody = func() (io.ReadCloser, error) {
+		return io.NopCloser(bytes.NewReader(payload)), nil
+	}
+}
+
 func doRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http.Response, error) {
+	if info != nil && info.HasChannelMeta() && info.ChannelSetting.GzipRequestBody {
+		stats, err := applyGzipRequestBody(req, info.ForceGzipRequestBody)
+		if err != nil {
+			return nil, fmt.Errorf("gzip request body failed: %w", err)
+		}
+		if stats.recorded {
+			info.GzipRequest = &common.GzipRequestStats{
+				Used:               stats.used,
+				OriginalBytes:      stats.originalBytes,
+				CompressedBytes:    stats.compressedBytes,
+				HasCompressedBytes: stats.hasCompressedBytes,
+			}
+		}
+	}
 	client, err := service.GetHttpClientWithProxySettings(info.ChannelSetting.Proxy, info.ChannelSetting)
 	if err != nil {
 		return nil, fmt.Errorf("new proxy http client failed: %w", err)

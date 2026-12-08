@@ -16,8 +16,11 @@ type ChannelSettings struct {
 	ThinkingToContent      bool   `json:"thinking_to_content,omitempty"`
 	Proxy                  string `json:"proxy"`
 	PassThroughBodyEnabled bool   `json:"pass_through_body_enabled,omitempty"`
-	SystemPrompt           string `json:"system_prompt,omitempty"`
-	SystemPromptOverride   bool   `json:"system_prompt_override,omitempty"`
+	// GzipRequestBody compresses the upstream HTTP request body and sets
+	// Content-Encoding: gzip. The upstream must decompress request bodies.
+	GzipRequestBody      bool   `json:"gzip_request_body,omitempty"`
+	SystemPrompt         string `json:"system_prompt,omitempty"`
+	SystemPromptOverride bool   `json:"system_prompt_override,omitempty"`
 	// HTTPProtocol controls outbound HTTP version negotiation for this channel.
 	// Accepted values: "", "auto" (HTTP/1.1), "http1", and "http2".
 	HTTPProtocol string `json:"http_protocol,omitempty"`
