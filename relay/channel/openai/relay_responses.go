@@ -227,6 +227,10 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 			commitEvents()
 			return usage, nil
 		}
+		// 客户端已经断开。未完成的上游流不是渠道故障，按已收到的用量结算。
+		if responsesStreamClientGone(c, info) {
+			return usage, nil
+		}
 		message := "upstream responses stream ended without a completed response"
 		if sawCompleted {
 			message = "upstream responses stream completed without billable usage"
@@ -239,6 +243,14 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 
 	commitEvents()
 	return usage, nil
+}
+
+func responsesStreamClientGone(c *gin.Context, info *relaycommon.RelayInfo) bool {
+	if c != nil && c.Request != nil && c.Request.Context().Err() != nil {
+		return true
+	}
+	return info != nil && info.StreamStatus != nil &&
+		info.StreamStatus.EndReason == relaycommon.StreamEndReasonClientGone
 }
 
 func markIncompleteResponsesStreamForRetry(c *gin.Context, info *relaycommon.RelayInfo, committed bool) {
