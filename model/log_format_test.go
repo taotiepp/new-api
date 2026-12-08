@@ -454,6 +454,41 @@ func TestGetUserLogsFiltersRetriedColumnWithoutReadingOther(t *testing.T) {
 	assert.Contains(t, adminDetail, `"retried":true`)
 }
 
+func TestLogSearchByRequestIdTrimsInputAndIgnoresTimeRange(t *testing.T) {
+	require.NoError(t, LOG_DB.AutoMigrate(&Log{}))
+	const userID = 88013
+	require.NoError(t, LOG_DB.Where("user_id = ?", userID).Delete(&Log{}).Error)
+	t.Cleanup(func() {
+		LOG_DB.Where("user_id = ?", userID).Delete(&Log{})
+	})
+	require.NoError(t, LOG_DB.Create(&Log{
+		UserId:            userID,
+		Type:              LogTypeError,
+		Content:           "client gone",
+		CreatedAt:         1_700_000_000,
+		RequestId:         "20231114221320000000000aaaabbbbcccc",
+		UpstreamRequestId: "req_upstream_1",
+	}).Error)
+
+	const todayStart int64 = 1_800_000_000
+	const todayEnd int64 = 1_800_086_400
+
+	logs, total, err := GetAllLogs(LogTypeUnknown, todayStart, todayEnd, "", "", "", 0, 20, 0, "", " 20231114221320000000000aaaabbbbcccc\t", "", -1)
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, total)
+	require.Len(t, logs, 1)
+	assert.Equal(t, "client gone", logs[0].Content)
+
+	logs, total, err = GetUserLogs(userID, LogTypeUnknown, todayStart, todayEnd, "", "", 0, 20, "", "", "\nreq_upstream_1 ", -1)
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, total)
+	require.Len(t, logs, 1)
+
+	_, total, err = GetUserLogs(userID, LogTypeUnknown, todayStart, todayEnd, "", "", 0, 20, "", "", "", -1)
+	require.NoError(t, err)
+	assert.EqualValues(t, 0, total)
+}
+
 func TestListUserSourceIPCountsRanksConsumeLogs(t *testing.T) {
 	require.NoError(t, LOG_DB.AutoMigrate(&Log{}))
 	const userID = 88011

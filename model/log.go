@@ -561,6 +561,13 @@ func RecordTaskBillingLog(params RecordTaskBillingLogParams) {
 }
 
 func GetAllLogs(logType int, startTimestamp int64, endTimestamp int64, modelName string, username string, tokenName string, startIdx int, num int, channel int, group string, requestId string, upstreamRequestId string, minUseTime int) (logs []*Log, total int64, err error) {
+	requestId = strings.TrimSpace(requestId)
+	upstreamRequestId = strings.TrimSpace(upstreamRequestId)
+	// An exact request id identifies one request; the page's default time
+	// range must not hide it.
+	if requestId != "" || upstreamRequestId != "" {
+		startTimestamp, endTimestamp = 0, 0
+	}
 	var tx *gorm.DB
 	if logType == LogTypeUnknown {
 		tx = LOG_DB
@@ -658,6 +665,11 @@ func GetAllLogs(logType int, startTimestamp int64, endTimestamp int64, modelName
 const logSearchCountLimit = 10000
 
 func GetUserLogs(userId int, logType int, startTimestamp int64, endTimestamp int64, modelName string, tokenName string, startIdx int, num int, group string, requestId string, upstreamRequestId string, minUseTime int) (logs []*Log, total int64, err error) {
+	requestId = strings.TrimSpace(requestId)
+	upstreamRequestId = strings.TrimSpace(upstreamRequestId)
+	if requestId != "" || upstreamRequestId != "" {
+		startTimestamp, endTimestamp = 0, 0
+	}
 	var tx *gorm.DB
 	if logType == LogTypeUnknown {
 		tx = LOG_DB.Where("logs.user_id = ?", userId)
