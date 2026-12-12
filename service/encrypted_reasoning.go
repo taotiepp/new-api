@@ -35,6 +35,8 @@ var effectiveSessionHeaderGroups = [][]string{
 const (
 	encryptedContentVerifyFragment  = "could not be verified"
 	encryptedContentDecryptFragment = "Encrypted content could not be decrypted or parsed"
+	reasoningItemNotFoundFragment   = "Item with id 'rs_"
+	itemsNotPersistedFragment       = "Items are not persisted when store is set to false"
 	sessionBlockedZhFragment        = "该会话已被网络安全策略屏蔽，请开启新会话"
 	sessionBlockedEnFragment        = "This session is blocked by cyber-security policy, please start a new session"
 	strictSessionBindingUnavailable = "strict_session_binding_unavailable"
@@ -42,15 +44,20 @@ const (
 )
 
 // AllowEncryptedReasoningRetry reports whether this failure may be retried once
-// with encrypted reasoning removed. It matches only the ciphertext verification
-// 400. The bilingual session-block 403 is handled by RotateBlockedSession.
+// with reasoning items removed. It matches the ciphertext verification 400 and
+// the store=false 400 for a reasoning item that was sent by id only. The
+// bilingual session-block 403 is handled by RotateBlockedSession.
 func AllowEncryptedReasoningRetry(enabled bool, alreadyRetried bool, err *types.NewAPIError) bool {
 	if !enabled || alreadyRetried || err == nil || err.StatusCode != http.StatusBadRequest {
 		return false
 	}
 	message := err.Error()
-	return strings.Contains(message, encryptedContentVerifyFragment) &&
-		strings.Contains(message, encryptedContentDecryptFragment)
+	if strings.Contains(message, encryptedContentVerifyFragment) &&
+		strings.Contains(message, encryptedContentDecryptFragment) {
+		return true
+	}
+	return strings.Contains(message, reasoningItemNotFoundFragment) &&
+		strings.Contains(strings.ReplaceAll(message, "`", ""), itemsNotPersistedFragment)
 }
 
 // SessionPolicyBlocked reports the bilingual 403 that asks the client to start
@@ -297,9 +304,10 @@ func BlockedSessionError() *types.NewAPIError {
 	)
 }
 
-// StripEncryptedReasoningInput removes encrypted reasoning ciphertext from a
-// Responses input value. Reasoning items that have no remaining visible text
-// are dropped. A non-array input is returned unchanged.
+// StripEncryptedReasoningInput removes reasoning items and encrypted ciphertext
+// from a Responses input value. A reasoning item without its ciphertext can only
+// be resolved by id, which fails when the upstream did not store it. A non-array
+// input is returned unchanged.
 func StripEncryptedReasoningInput(input []byte) []byte {
 	trimmed := strings.TrimSpace(string(input))
 	if trimmed == "" || !gjson.Valid(trimmed) || !gjson.Parse(trimmed).IsArray() {
@@ -360,6 +368,9 @@ func stripEncryptedReasoningItem(item any) (any, bool) {
 	if !ok {
 		return item, true
 	}
+	if obj["type"] == "reasoning" {
+		return nil, false
+	}
 	delete(obj, "encrypted_content")
 	for key, child := range obj {
 		if nested, ok := child.([]any); ok {
@@ -373,38 +384,7 @@ func stripEncryptedReasoningItem(item any) (any, bool) {
 			obj[key] = kept
 		}
 	}
-	if obj["type"] == "reasoning" && !reasoningItemHasVisibleText(obj) {
-		return nil, false
-	}
 	return obj, true
-}
-
-func reasoningItemHasVisibleText(item map[string]any) bool {
-	if textFromParts(item["summary"]) {
-		return true
-	}
-	if textFromParts(item["content"]) {
-		return true
-	}
-	return false
-}
-
-func textFromParts(value any) bool {
-	parts, ok := value.([]any)
-	if !ok {
-		return false
-	}
-	for _, part := range parts {
-		obj, ok := part.(map[string]any)
-		if !ok {
-			continue
-		}
-		text, ok := obj["text"].(string)
-		if ok && strings.TrimSpace(text) != "" {
-			return true
-		}
-	}
-	return false
 }
 
 // ReplaceEffectiveSession runs with the encrypted-reasoning retry. It replaces

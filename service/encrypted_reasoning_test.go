@@ -30,6 +30,23 @@ func TestAllowEncryptedReasoningRetry(t *testing.T) {
 	assert.False(t, AllowEncryptedReasoningRetry(false, false, err))
 	assert.False(t, AllowEncryptedReasoningRetry(true, true, err))
 
+	notStored := types.NewErrorWithStatusCode(
+		assert.AnError,
+		types.ErrorCodeBadResponseStatusCode,
+		http.StatusBadRequest,
+	)
+	notStored.SetMessage("Item with id 'rs_10d7355c9f9625139770fcdcc352da4e' not found. Items are not persisted when `store` is set to false. Try again with `store` set to true, or remove this item from your input.")
+	assert.True(t, AllowEncryptedReasoningRetry(true, false, notStored))
+	assert.False(t, AllowEncryptedReasoningRetry(true, true, notStored))
+
+	messageNotStored := types.NewErrorWithStatusCode(
+		assert.AnError,
+		types.ErrorCodeBadResponseStatusCode,
+		http.StatusBadRequest,
+	)
+	messageNotStored.SetMessage("Item with id 'msg_123' not found. Items are not persisted when `store` is set to false.")
+	assert.False(t, AllowEncryptedReasoningRetry(true, false, messageNotStored))
+
 	other := types.NewErrorWithStatusCode(
 		assert.AnError,
 		types.ErrorCodeBadResponseStatusCode,
@@ -256,12 +273,10 @@ func TestStripEncryptedReasoningInput(t *testing.T) {
 
 	stripped := StripEncryptedReasoningInput(input)
 	parsed := gjson.ParseBytes(stripped)
-	require.Equal(t, 3, len(parsed.Array()))
+	require.Equal(t, 2, len(parsed.Array()))
 	assert.Equal(t, "message", parsed.Get("0.type").String())
-	assert.Equal(t, "reasoning", parsed.Get("1.type").String())
-	assert.False(t, parsed.Get("1.encrypted_content").Exists())
-	assert.Equal(t, "visible", parsed.Get("1.summary.0.text").String())
-	assert.Equal(t, "function_call", parsed.Get("2.type").String())
+	assert.Equal(t, "function_call", parsed.Get("1.type").String())
+	assert.NotContains(t, string(stripped), "rs_")
 	assert.Equal(t, `"hi"`, string(StripEncryptedReasoningInput([]byte(`"hi"`))))
 }
 
