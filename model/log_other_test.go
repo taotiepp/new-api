@@ -60,6 +60,29 @@ func TestStreamFailureEndReason(t *testing.T) {
 	assert.Empty(t, streamFailureEndReason(nil))
 }
 
+func TestClientClosedRequestLogUses499(t *testing.T) {
+	other := NewLogOther()
+	other.SetPublic("stream_status", map[string]any{"status": "error", "end_reason": "client_gone"})
+
+	logType, content := applyStreamEndLog("output tokens", other)
+
+	assert.Equal(t, LogTypeError, logType)
+	assert.Equal(t, "status_code=499, client closed request, output tokens", content)
+	assert.Equal(t, statusClientClosedRequest, other.public["status_code"])
+}
+
+func TestStreamTimeoutLogIsNotClientClosed(t *testing.T) {
+	other := NewLogOther()
+	other.SetPublic("stream_status", map[string]any{"status": "error", "end_reason": "timeout"})
+
+	logType, content := applyStreamEndLog("", other)
+
+	assert.Equal(t, LogTypeError, logType)
+	assert.Equal(t, "stream ended: reason=timeout", content)
+	_, ok := other.public["status_code"]
+	assert.False(t, ok)
+}
+
 func TestLogOtherRejectsSensitivePublicFields(t *testing.T) {
 	other := NewLogOther()
 

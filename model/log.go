@@ -392,6 +392,30 @@ type RecordConsumeLogParams struct {
 	Other            *LogOther `json:"other"`
 }
 
+// statusClientClosedRequest is nginx's client-closed status. A disconnected
+// caller is recorded with it and is not treated as an upstream failure.
+const statusClientClosedRequest = 499
+
+// applyStreamEndLog turns idle timeouts and client disconnects into error logs.
+// Client disconnects are status 499. The handler does not return that status.
+func applyStreamEndLog(content string, other *LogOther) (int, string) {
+	reason := streamFailureEndReason(other)
+	if reason == "" {
+		return LogTypeConsume, content
+	}
+	prefix := "stream ended: reason=" + reason
+	if reason == "client_gone" {
+		if other != nil {
+			other.SetPublic("status_code", statusClientClosedRequest)
+		}
+		prefix = fmt.Sprintf("status_code=%d, client closed request", statusClientClosedRequest)
+	}
+	if content == "" {
+		return LogTypeError, prefix
+	}
+	return LogTypeError, prefix + ", " + content
+}
+
 // streamFailureEndReason reports timeout and client disconnects, which are
 // stored as error logs with the upstream body already attached to other.
 func streamFailureEndReason(other *LogOther) string {
@@ -419,17 +443,7 @@ func RecordConsumeLog(c *gin.Context, userId int, params RecordConsumeLogParams)
 	if !common.LogConsumeEnabled {
 		return
 	}
-	logType := LogTypeConsume
-	content := params.Content
-	if reason := streamFailureEndReason(params.Other); reason != "" {
-		logType = LogTypeError
-		prefix := "stream ended: reason=" + reason
-		if content == "" {
-			content = prefix
-		} else {
-			content = prefix + ", " + content
-		}
-	}
+	logType, content := applyStreamEndLog(params.Content, params.Other)
 	logger.LogInfo(c, fmt.Sprintf("record consume log: userId=%d, params=%s", userId, common.GetJsonString(params)))
 	if logType == LogTypeError {
 		AttachErrorRequestBody(c, userId, params.Other)

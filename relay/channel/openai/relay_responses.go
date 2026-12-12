@@ -222,13 +222,15 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 		usage.BillingUsage = dto.CloneBillingUsageWithEstimatedCompletion(usage.BillingUsage, usage.CompletionTokens)
 	}
 
+	// 客户端已经断开。不向调用方返回错误，按已收到的用量结算。
+	// 服务端日志在结算时记为 499。
+	if responsesStreamClientGone(c, info) {
+		return usage, nil
+	}
+
 	if !sawCompleted || !responsesStreamHasBillableUsage(info, usage) {
 		if sawCompleted && (info.PriceData.FreeModel || info.PriceData.UsePrice) {
 			commitEvents()
-			return usage, nil
-		}
-		// 客户端已经断开。未完成的上游流不是渠道故障，按已收到的用量结算。
-		if responsesStreamClientGone(c, info) {
 			return usage, nil
 		}
 		message := "upstream responses stream ended without a completed response"
