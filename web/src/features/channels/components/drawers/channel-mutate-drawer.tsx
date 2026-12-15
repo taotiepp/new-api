@@ -312,6 +312,7 @@ const SENSITIVE_FORM_FIELDS = [
   'allow_inference_geo',
   'allow_speed',
   'claude_beta_query',
+  'claude_code_compat',
   'disable_task_polling_sleep',
   'upstream_model_update_check_enabled',
   'upstream_model_update_auto_sync_enabled',
@@ -362,6 +363,7 @@ function hasAdvancedSettingsValues(values: ChannelFormValues): boolean {
     (values.http2_connection_shards != null &&
       values.http2_connection_shards > 1) ||
     values.claude_beta_query ||
+    values.claude_code_compat ||
     values.upstream_model_update_check_enabled ||
     values.upstream_model_update_auto_sync_enabled ||
     values.upstream_model_update_ignored_models?.trim()
@@ -737,6 +739,7 @@ export function ChannelMutateDrawer({
   const currentAllowInferenceGeo = form.watch('allow_inference_geo')
   const currentAllowSpeed = form.watch('allow_speed')
   const currentClaudeBetaQuery = form.watch('claude_beta_query')
+  const currentClaudeCodeCompat = form.watch('claude_code_compat')
   const currentUpstreamModelUpdateAutoSyncEnabled = form.watch(
     'upstream_model_update_auto_sync_enabled'
   )
@@ -1039,7 +1042,7 @@ export function ChannelMutateDrawer({
         currentAllowServiceTier ||
         currentAllowInferenceGeo ||
         currentAllowSpeed ||
-        (currentType === 14 && currentClaudeBetaQuery)
+        (currentType === 14 && (currentClaudeBetaQuery || currentClaudeCodeCompat))
       )
   }
   const upstreamModelDetectionConfigured = Boolean(
@@ -4825,32 +4828,60 @@ export function ChannelMutateDrawer({
                                     />
 
                                     {currentType === 14 && (
-                                      <FormField
-                                        control={form.control}
-                                        name='claude_beta_query'
-                                        render={({ field }) => (
-                                          <FormItem className='flex items-center justify-between gap-3 px-4 py-3'>
-                                            <div className='space-y-0.5'>
-                                              <FormLabel className='text-sm'>
-                                                {t(
-                                                  'Allow Claude beta query passthrough'
-                                                )}
-                                              </FormLabel>
-                                              <FormDescription>
-                                                {t(
-                                                  'Pass through the anthropic-beta header for beta features'
-                                                )}
-                                              </FormDescription>
-                                            </div>
-                                            <FormControl>
-                                              <Switch
-                                                checked={field.value}
-                                                onCheckedChange={field.onChange}
-                                              />
-                                            </FormControl>
-                                          </FormItem>
-                                        )}
-                                      />
+                                      <>
+                                        <FormField
+                                          control={form.control}
+                                          name='claude_beta_query'
+                                          render={({ field }) => (
+                                            <FormItem className='flex items-center justify-between gap-3 px-4 py-3'>
+                                              <div className='space-y-0.5'>
+                                                <FormLabel className='text-sm'>
+                                                  {t(
+                                                    'Allow Claude beta query passthrough'
+                                                  )}
+                                                </FormLabel>
+                                                <FormDescription>
+                                                  {t(
+                                                    'Pass through the anthropic-beta header for beta features'
+                                                  )}
+                                                </FormDescription>
+                                              </div>
+                                              <FormControl>
+                                                <Switch
+                                                  checked={field.value}
+                                                  onCheckedChange={field.onChange}
+                                                />
+                                              </FormControl>
+                                            </FormItem>
+                                          )}
+                                        />
+                                        <FormField
+                                          control={form.control}
+                                          name='claude_code_compat'
+                                          render={({ field }) => (
+                                            <FormItem className='flex items-center justify-between gap-3 px-4 py-3'>
+                                              <div className='space-y-0.5'>
+                                                <FormLabel className='text-sm'>
+                                                  {t(
+                                                    'Claude Code compatibility mode'
+                                                  )}
+                                                </FormLabel>
+                                                <FormDescription>
+                                                  {t(
+                                                    'Preserve native Claude Code headers and body, and mimic Claude Code for standard clients'
+                                                  )}
+                                                </FormDescription>
+                                              </div>
+                                              <FormControl>
+                                                <Switch
+                                                  checked={field.value}
+                                                  onCheckedChange={field.onChange}
+                                                />
+                                              </FormControl>
+                                            </FormItem>
+                                          )}
+                                        />
+                                      </>
                                     )}
                                   </>
                                 )}

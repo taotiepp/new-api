@@ -1,6 +1,7 @@
 package claude
 
 import (
+	"net/http"
 	"net/http/httptest"
 	"testing"
 
@@ -222,4 +223,124 @@ func TestConvertGeminiRequestThinkingConfigUsesReasoningIntent(t *testing.T) {
 func TestConvertGeminiRequestNilRequest(t *testing.T) {
 	_, err := (&Adaptor{}).ConvertGeminiRequest(nil, geminiToClaudeInfo(), nil)
 	require.Error(t, err)
+}
+
+func TestClaudeCodeCompatHeadersAndURL(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	const channelID = 900101
+	claudeCodeVersionCache.Delete(channelID)
+	t.Cleanup(func() { claudeCodeVersionCache.Delete(channelID) })
+
+	info := &relaycommon.RelayInfo{
+		OriginModelName: "claude-sonnet-4-5",
+		ChannelMeta: &relaycommon.ChannelMeta{
+			ChannelId:      channelID,
+			ChannelBaseUrl: "https://sub2api.example.com",
+			ApiKey:         "sk-test",
+			ChannelOtherSettings: dto.ChannelOtherSettings{
+				ClaudeCodeCompat: true,
+			},
+		},
+	}
+
+	adaptor := &Adaptor{}
+	reqURL, err := adaptor.GetRequestURL(info)
+	require.NoError(t, err)
+	assert.Equal(t, "https://sub2api.example.com/v1/messages?beta=true", reqURL)
+
+	// 1. Native Claude Code request: passthrough headers and learn higher version.
+	nativeCtx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	nativeCtx.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+	nativeCtx.Request.Header.Set("User-Agent", "claude-cli/2.1.90 (external, cli)")
+	nativeCtx.Request.Header.Set("X-App", "cli")
+	nativeCtx.Request.Header.Set("X-Stainless-Runtime", "node")
+	nativeCtx.Request.Header.Set("X-Stainless-OS", "Linux")
+	nativeCtx.Request.Header.Set("X-Claude-Code-Session-Id", "sess-123")
+	nativeCtx.Request.Header.Set("anthropic-beta", "claude-code-20250219")
+
+	nativeHeaders := make(http.Header)
+	require.NoError(t, adaptor.SetupRequestHeader(nativeCtx, &nativeHeaders, info))
+	assert.Equal(t, "claude-cli/2.1.90 (external, cli)", nativeHeaders.Get("User-Agent"))
+	assert.Equal(t, "cli", nativeHeaders.Get("X-App"))
+	assert.Equal(t, "node", nativeHeaders.Get("X-Stainless-Runtime"))
+	assert.Equal(t, "Linux", nativeHeaders.Get("X-Stainless-OS"))
+	assert.Equal(t, "sess-123", nativeHeaders.Get("X-Claude-Code-Session-Id"))
+	assert.Equal(t, "claude-code-20250219", nativeHeaders.Get("anthropic-beta"))
+
+	// 2. Implausible synthetic version must not poison version cache.
+	poisonCtx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	poisonCtx.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+	poisonCtx.Request.Header.Set("User-Agent", "claude-cli/999.0.0-local")
+	assert.False(t, IsNativeClaudeCodeRequest(poisonCtx))
+
+	// 3. Generic client: mimicked with learned version 2.1.90 and full Stainless headers.
+	genericCtx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	genericCtx.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+	genericCtx.Request.Header.Set("User-Agent", "OpenAI/JS 4.0.0")
+	genericCtx.Request.Header.Set("anthropic-beta", "prompt-caching-2024-07-31")
+
+	genericHeaders := make(http.Header)
+	require.NoError(t, adaptor.SetupRequestHeader(genericCtx, &genericHeaders, info))
+	assert.Equal(t, "claude-cli/2.1.90 (external, cli)", genericHeaders.Get("User-Agent"))
+	assert.Equal(t, "cli", genericHeaders.Get("X-App"))
+	assert.Equal(t, "js", genericHeaders.Get("X-Stainless-Lang"))
+	assert.Equal(t, "node", genericHeaders.Get("X-Stainless-Runtime"))
+	assert.NotEmpty(t, genericHeaders.Get("X-Client-Request-Id"))
+	assert.Contains(t, genericHeaders.Get("anthropic-beta"), "prompt-caching-2024-07-31")
+	assert.Contains(t, genericHeaders.Get("anthropic-beta"), "claude-code-20250219")
+}
+
+func TestClaudeCodeCompatBodyMimicryAndIdempotency(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	ctx.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+	ctx.Request.Header.Set("User-Agent", "custom-client/1.0")
+
+	info := &relaycommon.RelayInfo{
+		UserId:          42,
+		TokenId:         7,
+		OriginModelName: "claude-sonnet-4-5",
+		ChannelMeta: &relaycommon.ChannelMeta{
+			ChannelId:         900102,
+			UpstreamModelName: "claude-sonnet-4-5",
+			ChannelOtherSettings: dto.ChannelOtherSettings{
+				ClaudeCodeCompat: true,
+			},
+		},
+	}
+
+	req := &dto.ClaudeRequest{
+		Model:  "claude-sonnet-4-5",
+		System: "Be concise.",
+		Messages: []dto.ClaudeMessage{
+			{Role: "user", Content: "Explain how TCP handshake works in detail."},
+		},
+	}
+
+	out, err := (&Adaptor{}).ConvertClaudeRequest(ctx, info, req)
+	require.NoError(t, err)
+	converted, ok := out.(*dto.ClaudeRequest)
+	require.True(t, ok)
+
+	blocks := converted.ParseSystem()
+	require.Len(t, blocks, 3)
+	assert.Contains(t, blocks[0].GetText(), "x-anthropic-billing-header: cc_version=")
+	assert.Contains(t, blocks[0].GetText(), "cc_entrypoint=cli; cch=")
+	assert.Equal(t, claudeCodeSystemIdentity, blocks[1].GetText())
+	assert.Equal(t, "Be concise.", blocks[2].GetText())
+
+	var meta map[string]string
+	require.NoError(t, common.Unmarshal(converted.Metadata, &meta))
+	assert.Regexp(t, `^user_[0-9a-f]{64}_account_[0-9a-f-]{36}_session_[0-9a-f-]{36}$`, meta["user_id"])
+
+	// Re-applying must be idempotent and preserve existing billing header and user_id.
+	existingUserID := meta["user_id"]
+	existingBilling := blocks[0].GetText()
+	applyClaudeCodeBodyCompat(ctx, info, converted)
+	blocksAfter := converted.ParseSystem()
+	require.Len(t, blocksAfter, 3)
+	assert.Equal(t, existingBilling, blocksAfter[0].GetText())
+	var metaAfter map[string]string
+	require.NoError(t, common.Unmarshal(converted.Metadata, &metaAfter))
+	assert.Equal(t, existingUserID, metaAfter["user_id"])
 }

@@ -29,6 +29,9 @@ func (a *Adaptor) ConvertGeminiRequest(c *gin.Context, info *relaycommon.RelayIn
 	if err != nil {
 		return nil, err
 	}
+	if claudeReq, ok := result.Value.(*dto.ClaudeRequest); ok {
+		applyClaudeCodeBodyCompat(c, info, claudeReq)
+	}
 	return result.Value, nil
 }
 
@@ -49,6 +52,7 @@ func (a *Adaptor) ConvertClaudeRequest(c *gin.Context, info *relaycommon.RelayIn
 	if info.UpstreamModelName == "" {
 		info.UpstreamModelName = request.Model
 	}
+	applyClaudeCodeBodyCompat(c, info, request)
 	return request, nil
 }
 
@@ -88,7 +92,7 @@ func shouldAppendClaudeBetaQuery(info *relaycommon.RelayInfo) bool {
 	if info.IsClaudeBetaQuery {
 		return true
 	}
-	if info.ChannelOtherSettings.ClaudeBetaQuery {
+	if info.ChannelOtherSettings.ClaudeBetaQuery || info.ChannelOtherSettings.ClaudeCodeCompat {
 		return true
 	}
 	return false
@@ -112,6 +116,7 @@ func (a *Adaptor) SetupRequestHeader(c *gin.Context, req *http.Header, info *rel
 	}
 	req.Set("anthropic-version", anthropicVersion)
 	CommonClaudeHeadersOperation(c, req, info)
+	applyClaudeCodeHeaders(c, req, info)
 	return nil
 }
 
@@ -122,6 +127,9 @@ func (a *Adaptor) ConvertOpenAIRequest(c *gin.Context, info *relaycommon.RelayIn
 	result, err := service.ConvertRequest(c, info, types.RelayFormatClaude, request)
 	if err != nil {
 		return nil, err
+	}
+	if claudeReq, ok := result.Value.(*dto.ClaudeRequest); ok {
+		applyClaudeCodeBodyCompat(c, info, claudeReq)
 	}
 	return result.Value, nil
 }
@@ -144,6 +152,7 @@ func (a *Adaptor) ConvertOpenAIResponsesRequest(c *gin.Context, info *relaycommo
 	if !ok {
 		return nil, fmt.Errorf("expected Anthropic Messages request, got %T", result.Value)
 	}
+	applyClaudeCodeBodyCompat(c, info, claudeRequest)
 	return claudeRequest, nil
 }
 
