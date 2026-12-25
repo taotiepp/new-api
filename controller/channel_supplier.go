@@ -96,5 +96,6 @@ func UpdateChannelSupplier(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
+	model.InitChannelCache()
 	common.ApiSuccess(c, nil)
 }

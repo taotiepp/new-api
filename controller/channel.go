@@ -1019,6 +1019,12 @@ func UpdateChannel(c *gin.Context) {
 
 	// Always copy the original ChannelInfo so that fields like IsMultiKey and MultiKeySize are retained.
 	channel.ChannelInfo = originChannel.ChannelInfo
+	if _, ok := requestData["discount"]; !ok {
+		channel.Discount = originChannel.Discount
+	}
+	if _, ok := requestData["model_discounts"]; !ok {
+		channel.ModelDiscounts = originChannel.ModelDiscounts
+	}
 
 	if channelHasSensitiveChanges(&channel, originChannel, requestData) &&
 		!authz.Can(c.GetInt("id"), c.GetInt("role"), authz.ChannelSensitiveWrite) {
@@ -1136,6 +1142,13 @@ func UpdateChannel(c *gin.Context) {
 	}
 	if channel.Key != "" && channel.Key != originChannel.Key {
 		changedFields = append(changedFields, "key")
+	}
+	if (channel.Discount == nil) != (originChannel.Discount == nil) ||
+		(channel.Discount != nil && *channel.Discount != *originChannel.Discount) {
+		changedFields = append(changedFields, "discount")
+	}
+	if channel.ModelDiscounts != originChannel.ModelDiscounts {
+		changedFields = append(changedFields, "model_discounts")
 	}
 	updateAudit := map[string]any{
 		"id":             channel.Id,

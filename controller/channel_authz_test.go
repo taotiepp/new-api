@@ -2,6 +2,7 @@ package controller
 
 import (
 	"bytes"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -104,6 +105,7 @@ func TestClearChannelReadOnlyFields(t *testing.T) {
 		Balance:            44.5,
 		BalanceUpdatedTime: 55,
 		UsedQuota:          66,
+		UsedCostQuota:      77,
 		Models:             "gpt-4o",
 		Group:              "default",
 	}}
@@ -115,6 +117,7 @@ func TestClearChannelReadOnlyFields(t *testing.T) {
 		"balance":              channel.Balance,
 		"balance_updated_time": channel.BalanceUpdatedTime,
 		"used_quota":           channel.UsedQuota,
+		"used_cost_quota":      channel.UsedCostQuota,
 		"models":               channel.Models,
 		"group":                channel.Group,
 	})
@@ -125,6 +128,7 @@ func TestClearChannelReadOnlyFields(t *testing.T) {
 	assert.Zero(t, channel.Balance)
 	assert.Zero(t, channel.BalanceUpdatedTime)
 	assert.Zero(t, channel.UsedQuota)
+	assert.Zero(t, channel.UsedCostQuota)
 	assert.Equal(t, "gpt-4o", channel.Models)
 	assert.Equal(t, "default", channel.Group)
 }
@@ -201,4 +205,82 @@ func TestChannelFieldsAreClassified(t *testing.T) {
 		assert.Truef(t, classified(name),
 			"channel field %q is not classified; add it to channelSensitiveFields, channelNonSensitiveFields, channelOperationalFields, or channelReadOnlyFields in channel_authz.go", name)
 	}
+}
+
+func TestUpdateChannelPartialUpdatePreservesDiscounts(t *testing.T) {
+	db := setupManageUserTestDB(t)
+	require.NoError(t, db.AutoMigrate(&model.Channel{}, &model.Ability{}))
+
+	discount := 0.15
+	initialPriority := int64(10)
+	initialWeight := uint(5)
+	channel := model.Channel{
+		Name:           "codex-upstream",
+		Type:           1,
+		Key:            "sk-test-secret",
+		Status:         common.ChannelStatusEnabled,
+		Models:         "gpt-4o",
+		Group:          "codex",
+		Priority:       &initialPriority,
+		Weight:         &initialWeight,
+		Discount:       &discount,
+		ModelDiscounts: `{"gpt-4o":0.12}`,
+	}
+	require.NoError(t, channel.Insert())
+
+	callUpdateChannel := func(payload string) {
+		t.Helper()
+		gin.SetMode(gin.TestMode)
+		recorder := httptest.NewRecorder()
+		ctx, _ := gin.CreateTestContext(recorder)
+		ctx.Request = httptest.NewRequest(http.MethodPut, "/api/channel/", bytes.NewBufferString(payload))
+		ctx.Request.Header.Set("Content-Type", "application/json")
+		ctx.Set("id", 1)
+		ctx.Set("role", common.RoleRootUser)
+		ctx.Set("username", "root")
+		UpdateChannel(ctx)
+		require.Equal(t, http.StatusOK, recorder.Code)
+		var resp struct {
+			Success bool   `json:"success"`
+			Message string `json:"message"`
+		}
+		require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &resp))
+		require.True(t, resp.Success, resp.Message)
+	}
+
+	// Inline priority update omits discount and model_discounts: both must stay intact.
+	callUpdateChannel(fmt.Sprintf(`{"id":%d,"priority":40}`, channel.Id))
+
+	stored, err := model.GetChannelById(channel.Id, true)
+	require.NoError(t, err)
+	require.NotNil(t, stored.Priority)
+	assert.Equal(t, int64(40), *stored.Priority)
+	require.NotNil(t, stored.Discount)
+	assert.InDelta(t, 0.15, *stored.Discount, 1e-9)
+	assert.JSONEq(t, `{"gpt-4o":0.12}`, stored.ModelDiscounts)
+
+	cached, err := model.CacheGetChannel(channel.Id)
+	require.NoError(t, err)
+	require.NotNil(t, cached.Discount)
+	assert.InDelta(t, 0.15, *cached.Discount, 1e-9)
+	assert.JSONEq(t, `{"gpt-4o":0.12}`, cached.ModelDiscounts)
+
+	// Inline weight update also preserves discount and model_discounts.
+	callUpdateChannel(fmt.Sprintf(`{"id":%d,"weight":20}`, channel.Id))
+
+	stored, err = model.GetChannelById(channel.Id, true)
+	require.NoError(t, err)
+	require.NotNil(t, stored.Weight)
+	assert.Equal(t, uint(20), *stored.Weight)
+	require.NotNil(t, stored.Discount)
+	assert.InDelta(t, 0.15, *stored.Discount, 1e-9)
+	assert.JSONEq(t, `{"gpt-4o":0.12}`, stored.ModelDiscounts)
+
+	// Explicit drawer clear (sending null / empty string) must still clear them.
+	callUpdateChannel(fmt.Sprintf(`{"id":%d,"discount":null,"model_discounts":""}`, channel.Id))
+
+	stored, err = model.GetChannelById(channel.Id, true)
+	require.NoError(t, err)
+	assert.Nil(t, stored.Discount)
+	assert.Empty(t, stored.ModelDiscounts)
 }
